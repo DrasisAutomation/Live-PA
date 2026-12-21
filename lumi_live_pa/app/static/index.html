@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lumi Live PA - Home Assistant Add-on</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+      padding: 20px 16px 40px;
+    }
+    .wrap {
+      max-width: 860px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .topbar {
+      background: #0f172a;
+      color: #ffffff;
+      border-radius: 14px;
+      padding: 18px 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand { font-size: 18px; font-weight: 800; }
+    .sub { font-size: 12.5px; color: #94a3b8; margin-top: 2px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .pill-ok { background: #059669; color: #ffffff; }
+    .pill-muted { background: #334155; color: #cbd5e1; }
+    .pill-live { background: #dc2626; color: #ffffff; }
+    .pill-blue { background: #e0f2fe; color: #0369a1; }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 20px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .card-title { font-size: 15px; font-weight: 700; color: #0f172a; }
+    .card-sub { font-size: 12.5px; color: #64748b; margin-top: 2px; }
+    .token-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 14px 16px;
+      border-radius: 11px;
+      background: #f0f9ff;
+      border: 1.5px solid #bae6fd;
+    }
+    .token-val {
+      font-family: Consolas, Menlo, monospace;
+      font-size: 22px;
+      font-weight: 800;
+      color: #0369a1;
+      letter-spacing: 1.2px;
+      user-select: all;
+    }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      height: 38px;
+      padding: 0 15px;
+      border: none;
+      border-radius: 8px;
+      background: #0284c7;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      text-decoration: none;
+    }
+    .btn:hover { filter: brightness(1.06); }
+    .btn-sec {
+      height: 36px;
+      padding: 0 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      background: #ffffff;
+      color: #334155;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      text-decoration: none;
+    }
+    .btn-sec:hover { background: #f8fafc; }
+    .btn-danger { color: #dc2626; border-color: #fecaca; }
+    .btn-danger:hover { background: #fef2f2; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .spk-card {
+      border: 1px solid #e2e8f0;
+      border-radius: 11px;
+      padding: 13px;
+      background: #f8fafc;
+    }
+    .spk-name { font-size: 14px; font-weight: 700; color: #0f172a; }
+    .spk-type { font-size: 11.5px; color: #0284c7; font-weight: 600; margin-top: 2px; }
+    .spk-target {
+      font-family: Consolas, Menlo, monospace;
+      font-size: 11px;
+      color: #64748b;
+      margin-top: 4px;
+      word-break: break-all;
+    }
+    .spk-actions {
+      display: flex;
+      gap: 6px;
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid #e2e8f0;
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      padding-top: 14px;
+      border-top: 1px solid #e2e8f0;
+    }
+    .full { grid-column: 1 / -1; }
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 700;
+      color: #334155;
+      margin-bottom: 5px;
+    }
+    input, select {
+      width: 100%;
+      height: 40px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 0 11px;
+      font-size: 13.5px;
+      color: #0f172a;
+      background: #ffffff;
+    }
+    .empty {
+      padding: 20px;
+      text-align: center;
+      border: 1px dashed #cbd5e1;
+      border-radius: 10px;
+      color: #64748b;
+      font-size: 13px;
+      margin-bottom: 16px;
+    }
+    .live-banner {
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #991b1b;
+      font-size: 13px;
+      font-weight: 700;
+      display: none;
+    }
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #0f172a;
+      color: #ffffff;
+      padding: 9px 16px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    .toast.show { opacity: 1; }
+    @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div>
+        <div class="brand">Lumi Live PA - Home Assistant Receiver</div>
+        <div id="topSub" class="sub">Zero-latency WebRTC speaker receiver & PA bridge</div>
+      </div>
+      <span id="connBadge" class="pill pill-muted">CONNECTING...</span>
+    </div>
+
+    <div id="liveBanner" class="live-banner"></div>
+
+    <!-- 1. Unique Pairing Token -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">Unique Pairing Token</div>
+          <div class="card-sub">Paste this token into your Lumi Live PA Send Page to automatically load and target your speakers below.</div>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <input id="siteNameInput" style="width:200px; height:36px; font-size:12.5px;" placeholder="Site Name">
+          <button type="button" class="btn-sec" onclick="saveSiteName()">Save Name</button>
+        </div>
+      </div>
+
+      <div class="token-box">
+        <div id="tokenVal" class="token-val">Loading...</div>
+        <div class="btn-row">
+          <button type="button" class="btn" onclick="copyToken()">Copy Token</button>
+          <a id="openSendLink" href="https://sip.lumiphone.in/lumi-pa" target="_blank" rel="noopener" class="btn-sec" style="height:38px;">Open Send Page (/lumi-pa)</a>
+          <button type="button" class="btn-sec btn-danger" style="height:38px;" onclick="regenerateToken()">Regenerate</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. Configured Speakers -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">Configured Speakers</div>
+          <div class="card-sub">All speakers added here are automatically synced to the Lumi Live PA send page under your token.</div>
+        </div>
+        <button type="button" class="btn-sec" onclick="discoverDevices()">Refresh Audio & HA Speakers</button>
+      </div>
+
+      <div id="speakersList"></div>
+
+      <div class="form-grid">
+        <div>
+          <label for="spkName">Speaker / Room Name</label>
+          <input id="spkName" placeholder="e.g. Lobby Art Speaker">
+        </div>
+        <div>
+          <label for="spkType">Output Mode</label>
+          <select id="spkType" onchange="onTypeChanged()">
+            <option value="audio_sink">Local Audio / Bluetooth / AUX (Zero-Latency)</option>
+            <option value="ha_media_player">Home Assistant media_player (Local LAN WAV)</option>
+          </select>
+        </div>
+        <div class="full">
+          <label id="targetPickerLabel" for="spkTargetSelect">Select Audio Output Device</label>
+          <select id="spkTargetSelect" onchange="onTargetPicked()"></select>
+        </div>
+        <div>
+          <label for="spkTargetInput">Target Device / Entity ID</label>
+          <input id="spkTargetInput" placeholder="default or media_player.art_speaker">
+        </div>
+        <div>
+          <label for="spkVolume">Volume Override (Optional)</label>
+          <select id="spkVolume">
+            <option value="">Keep Current Volume</option>
+            <option value="0.5">50%</option>
+            <option value="0.7">70%</option>
+            <option value="0.85">85%</option>
+            <option value="1.0">100%</option>
+          </select>
+        </div>
+        <div class="full btn-row">
+          <button type="button" id="btnSaveSpk" class="btn" onclick="saveSpeaker()">Add Speaker</button>
+          <button type="button" id="btnCancelSpk" class="btn-sec" style="display:none; height:38px;" onclick="cancelEdit()">Cancel Edit</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    (function () {
+      const state = {
+        status: null,
+        audioSinks: [],
+        mediaPlayers: [],
+        editingId: null
+      };
+
+      function esc(s) {
+        return String(s == null ? '' : s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      let tt = null;
+      function toast(msg) {
+        const el = document.getElementById('toast');
+        el.textContent = msg;
+        el.classList.add('show');
+        clearTimeout(tt);
+        tt = setTimeout(() => el.classList.remove('show'), 2800);
+      }
+
+      async function api(path, opts) {
+        const res = await fetch('./' + path.replace(/^\/+/, ''), opts);
+        return res.json();
+      }
+
+      async function loadStatus() {
+        try {
+          const data = await api('api/status');
+          if (!data.success) return;
+          state.status = data;
+
+          const badge = document.getElementById('connBadge');
+          badge.textContent = data.connected ? 'CONNECTED TO SERVER' : 'RECONNECTING...';
+          badge.className = 'pill ' + (data.connected ? 'pill-ok' : 'pill-muted');
+
+          document.getElementById('topSub').textContent = `Server: ${data.serverUrl} | LAN IP: ${data.lanIp}:${data.lanPort} | v${data.version}`;
+          document.getElementById('tokenVal').textContent = data.token;
+          document.getElementById('openSendLink').href = data.sendPortalUrl;
+
+          const sn = document.getElementById('siteNameInput');
+          if (document.activeElement !== sn) sn.value = data.siteName || '';
+
+          const lb = document.getElementById('liveBanner');
+          if (data.activeBroadcast) {
+            lb.style.display = 'block';
+            lb.textContent = `LIVE BROADCAST IN PROGRESS from ${data.activeBroadcast.broadcasterName} -> ${data.activeBroadcast.targets.join(', ')} (${data.activeBroadcast.durationSec}s)`;
+          } else {
+            lb.style.display = 'none';
+          }
+
+          renderSpeakers(data.speakers || []);
+        } catch (e) {}
+      }
+
+      function renderSpeakers(list) {
+        const host = document.getElementById('speakersList');
+        if (!list.length) {
+          host.innerHTML = '<div class="empty">No speakers configured yet. Add a Local Audio / Bluetooth sink (zero-latency) or a Home Assistant media_player below.</div>';
+          return;
+        }
+        host.innerHTML = '<div class="grid">' + list.map(s => {
+          const typeText = s.type === 'audio_sink' ? 'Local Audio / Bluetooth (Zero-Latency)' : 'HA Media Player (Local LAN)';
+          const volText = typeof s.volume === 'number' ? `Vol: ${Math.round(s.volume * 100)}%` : 'Current Vol';
+          return `
+            <div class="spk-card">
+              <div style="display:flex; justify-content:space-between; gap:8px; align-items:flex-start;">
+                <div>
+                  <div class="spk-name">${esc(s.name)}</div>
+                  <div class="spk-type">${esc(typeText)}</div>
+                </div>
+                <span class="pill ${s.status === 'playing' ? 'pill-live' : 'pill-blue'}">${s.status === 'playing' ? 'LIVE' : esc(volText)}</span>
+              </div>
+              <div class="spk-target">${esc(s.target)}</div>
+              <div class="spk-actions">
+                <button type="button" class="btn-sec" onclick="testSpeaker('${esc(s.id)}')">Test Chime</button>
+                <button type="button" class="btn-sec" onclick="editSpeaker('${esc(s.id)}')">Edit</button>
+                <button type="button" class="btn-sec btn-danger" onclick="deleteSpeaker('${esc(s.id)}')">Remove</button>
+              </div>
+            </div>
+          `;
+        }).join('') + '</div>';
+      }
+
+      window.discoverDevices = async function (silent) {
+        try {
+          const data = await api('api/discover');
+          if (data.success) {
+            state.audioSinks = data.audioSinks || [];
+            state.mediaPlayers = data.mediaPlayers || [];
+            populateTargetSelect();
+            if (!silent) toast(`Discovered ${state.audioSinks.length} audio output(s) and ${state.mediaPlayers.length} HA media_player(s)`);
+          }
+        } catch (e) {
+          if (!silent) toast('Failed to discover devices');
+        }
+      };
+
+      function populateTargetSelect() {
+        const type = document.getElementById('spkType').value;
+        const lbl = document.getElementById('targetPickerLabel');
+        const sel = document.getElementById('spkTargetSelect');
+        if (type === 'audio_sink') {
+          lbl.textContent = 'Select Local Audio / Bluetooth / AUX Output';
+          sel.innerHTML = '<option value="">-- Pick an audio output --</option>' +
+            state.audioSinks.map(s => `<option value="${esc(s.name)}" data-label="${esc(s.description)}">${esc(s.description)} (${esc(s.name)})</option>`).join('');
+        } else {
+          lbl.textContent = 'Select Home Assistant media_player Entity';
+          const online = state.mediaPlayers.filter(m => m.isAvailable);
+          const offline = state.mediaPlayers.filter(m => !m.isAvailable);
+          let html = '<option value="">-- Pick a Home Assistant speaker --</option>';
+          if (online.length) {
+            html += '<optgroup label="Online Speakers (Recommended: Direct)">';
+            html += online.map(m => {
+              const tag = m.isMusicAssistant ? 'Music Assistant' : 'Direct';
+              return `<option value="${esc(m.entityId)}" data-label="${esc(m.friendlyName)}">${esc(m.friendlyName)} (${esc(m.entityId)}) [${tag} | ${esc(m.state)}]</option>`;
+            }).join('');
+            html += '</optgroup>';
+          }
+          if (offline.length) {
+            html += `<optgroup label="Offline / Unavailable (${offline.length})">`;
+            html += offline.slice(0, 40).map(m =>
+              `<option value="${esc(m.entityId)}" data-label="${esc(m.friendlyName)}">${esc(m.friendlyName)} (${esc(m.entityId)}) [${esc(m.state)}]</option>`
+            ).join('');
+            html += '</optgroup>';
+          }
+          sel.innerHTML = html;
+        }
+      }
+
+      window.onTypeChanged = function () {
+        populateTargetSelect();
+      };
+
+      window.onTargetPicked = function () {
+        const sel = document.getElementById('spkTargetSelect');
+        if (!sel.value) return;
+        document.getElementById('spkTargetInput').value = sel.value;
+        const opt = sel.options[sel.selectedIndex];
+        const nameEl = document.getElementById('spkName');
+        if (!nameEl.value.trim() && opt && opt.getAttribute('data-label')) {
+          nameEl.value = opt.getAttribute('data-label').slice(0, 40);
+        }
+      };
+
+      window.saveSpeaker = async function () {
+        const name = document.getElementById('spkName').value.trim();
+        const type = document.getElementById('spkType').value;
+        const target = document.getElementById('spkTargetInput').value.trim();
+        const volVal = document.getElementById('spkVolume').value;
+        if (!name) { toast('Enter a Speaker Name'); return; }
+        const data = await api('api/speakers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: state.editingId,
+            name,
+            type,
+            target: target || (type === 'audio_sink' ? 'default' : ''),
+            volume: volVal === '' ? null : parseFloat(volVal)
+          })
+        });
+        if (!data.success) { toast(data.error || 'Failed to save speaker'); return; }
+        cancelEdit();
+        renderSpeakers(data.speakers || []);
+        toast(`Speaker "${name}" saved and synced`);
+      };
+
+      window.editSpeaker = function (id) {
+        const spk = ((state.status && state.status.speakers) || []).find(s => s.id === id);
+        if (!spk) return;
+        state.editingId = spk.id;
+        document.getElementById('spkName').value = spk.name;
+        document.getElementById('spkType').value = spk.type;
+        populateTargetSelect();
+        document.getElementById('spkTargetInput').value = spk.target;
+        document.getElementById('spkVolume').value = typeof spk.volume === 'number' ? String(spk.volume) : '';
+        document.getElementById('btnSaveSpk').textContent = 'Update Speaker';
+        document.getElementById('btnCancelSpk').style.display = 'inline-flex';
+      };
+
+      window.cancelEdit = function () {
+        state.editingId = null;
+        document.getElementById('spkName').value = '';
+        document.getElementById('spkTargetInput').value = '';
+        document.getElementById('spkTargetSelect').value = '';
+        document.getElementById('spkVolume').value = '';
+        document.getElementById('btnSaveSpk').textContent = 'Add Speaker';
+        document.getElementById('btnCancelSpk').style.display = 'none';
+      };
+
+      window.deleteSpeaker = async function (id) {
+        const data = await api('api/speakers/' + encodeURIComponent(id), { method: 'DELETE' });
+        if (data.success) {
+          if (state.editingId === id) cancelEdit();
+          renderSpeakers(data.speakers || []);
+          toast('Speaker removed');
+        }
+      };
+
+      window.testSpeaker = async function (id) {
+        toast('Playing test chime...');
+        const data = await api('api/speakers/' + encodeURIComponent(id) + '/test', { method: 'POST' });
+        toast(data.success ? (data.message || 'Chime played') : (data.error || 'Test failed'));
+      };
+
+      window.copyToken = function () {
+        if (!state.status || !state.status.token) return;
+        const tok = state.status.token;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(tok).then(() => toast('Pairing token copied: ' + tok));
+        } else {
+          toast(tok);
+        }
+      };
+
+      window.regenerateToken = async function () {
+        if (!confirm('Regenerate pairing token? Existing send pages will need the new token.')) return;
+        const data = await api('api/token/regenerate', { method: 'POST' });
+        if (data.success) {
+          toast('New pairing token generated');
+          loadStatus();
+        }
+      };
+
+      window.saveSiteName = async function () {
+        const siteName = document.getElementById('siteNameInput').value.trim();
+        if (!siteName) return;
+        const data = await api('api/site', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ siteName })
+        });
+        if (data.success) {
+          toast('Site name updated');
+          loadStatus();
+        }
+      };
+
+      loadStatus();
+      discoverDevices(true);
+      setInterval(loadStatus, 3500);
+    })();
+  </script>
+</body>
+</html>
