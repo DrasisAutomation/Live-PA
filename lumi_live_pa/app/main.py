@@ -24,7 +24,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("lumi_live_pa")
 
-ADDON_VERSION = "1.0.1"
+ADDON_VERSION = "1.0.2"
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE = DATA_DIR / "lumi_pa_state.json"
@@ -50,7 +50,7 @@ def load_options() -> Dict[str, Any]:
     defaults = {
         "server_url": os.environ.get("LUMI_SERVER_URL", "https://sip.lumiphone.in"),
         "site_name": os.environ.get("LUMI_SITE_NAME", "Home Assistant Live PA"),
-        "lan_port": int(os.environ.get("LUMI_LAN_PORT", "8099")),
+        "lan_port": int(os.environ.get("LUMI_LAN_PORT", "8095")),
     }
     if OPTIONS_FILE.exists():
         try:
@@ -65,28 +65,6 @@ def load_options() -> Dict[str, Any]:
         except Exception as exc:
             log.warning("Could not read options.json: %s", exc)
     return defaults
-
-
-def build_wav_header(data_size: int = 0x7FFFF000, sample_rate: int = SAMPLE_RATE, channels: int = CHANNELS) -> bytes:
-    byte_rate = sample_rate * channels * SAMPLE_WIDTH
-    block_align = channels * SAMPLE_WIDTH
-    riff_size = data_size + 36
-    return struct.pack(
-        "<4sI4s4sIHHIIHH4sI",
-        b"RIFF",
-        riff_size,
-        b"WAVE",
-        b"fmt ",
-        16,
-        1,
-        channels,
-        sample_rate,
-        byte_rate,
-        block_align,
-        16,
-        b"data",
-        data_size,
-    )
 
 
 def build_chime_pcm_stereo(sample_rate: int = SAMPLE_RATE) -> bytes:
@@ -107,8 +85,28 @@ def build_chime_pcm_stereo(sample_rate: int = SAMPLE_RATE) -> bytes:
     return bytes(buf)
 
 
+def encode_pcm_stereo_to_mp3(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
+    proc = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-probesize", "32", "-analyzeduration", "0",
+            "-f", "s16le", "-ar", str(sample_rate), "-ac", "2", "-i", "pipe:0",
+            "-c:a", "libmp3lame", "-b:a", "320k", "-ar", "44100", "-ac", "2",
+            "-write_xing", "0", "-id3v2_version", "0",
+            "-f", "mp3", "pipe:1",
+        ],
+        input=pcm,
+        capture_output=True,
+        timeout=10,
+    )
+    if proc.returncode == 0 and proc.stdout:
+        return proc.stdout
+    raise RuntimeError(f"ffmpeg chime encode failed: {proc.stderr.decode(errors='ignore')}")
+
+
 CHIME_PCM = build_chime_pcm_stereo()
-CHIME_WAV = build_wav_header(len(CHIME_PCM)) + CHIME_PCM
+CHIME_MP3 = encode_pcm_stereo_to_mp3(b"\x00" * (SAMPLE_RATE * 4 // 10) + CHIME_PCM + b"\x00" * (SAMPLE_RATE * 4 // 5))
+PREROLL_MP3 = encode_pcm_stereo_to_mp3(b"\x00" * (SAMPLE_RATE * 4 // 5))
 
 
 def get_pulse_env() -> Dict[str, str]:
@@ -143,18 +141,16 @@ def list_pulse_sinks() -> List[Dict[str, str]]:
         )
         if proc.returncode == 0 and proc.stdout:
             current_name = None
-            current_desc = None
             seen = {"default"}
             for line in proc.stdout.splitlines():
                 stripped = line.strip()
                 if stripped.startswith("Name:"):
                     current_name = stripped.split(":", 1)[1].strip()
-                    current_desc = None
                 elif stripped.startswith("Description:") and current_name:
-                    current_desc = stripped.split(":", 1)[1].strip()
+                    desc = stripped.split(":", 1)[1].strip()
                     if current_name not in seen:
                         seen.add(current_name)
-                        sinks.append({"name": current_name, "description": current_desc})
+                        sinks.append({"name": current_name, "description": desc})
                     current_name = None
     except Exception as exc:
         log.debug("pactl list sinks note: %s", exc)
@@ -170,15 +166,19 @@ class ActiveSession:
         self.broadcaster_name = broadcaster_name
         self.started_at = time.time()
         self.paplay_procs: List[asyncio.subprocess.Process] = []
-        self.wav_queues: Set[asyncio.Queue] = set()
+        self.mp3_proc: Optional[asyncio.subprocess.Process] = None
+        self.mp3_reader_task: Optional[asyncio.Task] = None
+        self.mp3_queues: Set[asyncio.Queue] = set()
         self.pump_task: Optional[asyncio.Task] = None
         self.closed = False
+        self.frames_received = 0
+        self.mp3_bytes_out = 0
 
     async def start_outputs(self, app_ref: "LumiLivePaAddon"):
         sink_targets = [s for s in self.target_speakers if s.get("type") == "audio_sink"]
         ha_targets = [s for s in self.target_speakers if s.get("type") == "ha_media_player"]
 
-        # 1. Start zero-latency PulseAudio outputs (Bluetooth / AUX / USB)
+        # 1. Zero-latency PulseAudio outputs (Bluetooth / AUX / USB)
         for spk in sink_targets:
             cmd = [
                 "paplay",
@@ -210,17 +210,70 @@ class ActiveSession:
             except Exception as exc:
                 log.error("Failed to start paplay for %s: %s", spk.get("name"), exc)
 
-        # 2. Trigger local LAN raw WAV stream for HA media_player entities
+        # 2. Local LAN low-latency 320kbps MP3 stream for HA media_player entities (Smart Stream / WiiM / Sonos / Cast / DLNA)
         if ha_targets:
-            lan_url = f"http://{app_ref.lan_ip}:{app_ref.lan_port}/lan-live/{self.session_id}.wav"
-            entity_ids = [s["target"] for s in ha_targets if s.get("target")]
-            vols = {s["target"]: s["volume"] for s in ha_targets if s.get("target") and isinstance(s.get("volume"), (int, float))}
-            asyncio.create_task(app_ref.ha_play_media(entity_ids, lan_url, vols))
+            try:
+                self.mp3_proc = await asyncio.create_subprocess_exec(
+                    "ffmpeg", "-hide_banner", "-loglevel", "error",
+                    "-probesize", "32", "-analyzeduration", "0",
+                    "-fflags", "+nobuffer", "-flags", "+low_delay",
+                    "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-i", "pipe:0",
+                    "-c:a", "libmp3lame", "-b:a", "320k", "-ar", "44100", "-ac", "2",
+                    "-write_xing", "0", "-id3v2_version", "0",
+                    "-flush_packets", "1", "-fflags", "+flush_packets",
+                    "-f", "mp3", "pipe:1",
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                if self.mp3_proc.stdin:
+                    if self.play_chime:
+                        self.mp3_proc.stdin.write(CHIME_PCM)
+                    else:
+                        self.mp3_proc.stdin.write(b"\x00" * (SAMPLE_RATE * 4 // 12))
+                    await self.mp3_proc.stdin.drain()
+
+                self.mp3_reader_task = asyncio.create_task(self._read_mp3_stdout())
+
+                lan_url = f"http://{app_ref.lan_ip}:{app_ref.lan_port}/lan-live/{self.session_id}.mp3"
+                entity_ids = [s["target"] for s in ha_targets if s.get("target")]
+                vols = {s["target"]: s["volume"] for s in ha_targets if s.get("target") and isinstance(s.get("volume"), (int, float))}
+                log.info("Starting local LAN MP3 stream %s -> %s", lan_url, ",".join(entity_ids))
+                asyncio.create_task(app_ref.ha_play_media(entity_ids, lan_url, vols))
+            except Exception as exc:
+                log.error("Failed to start local LAN MP3 encoder: %s", exc)
+
+    async def _read_mp3_stdout(self):
+        proc = self.mp3_proc
+        if not proc or not proc.stdout:
+            return
+        try:
+            while not self.closed:
+                chunk = await proc.stdout.read(4096)
+                if not chunk:
+                    break
+                self.mp3_bytes_out += len(chunk)
+                for q in list(self.mp3_queues):
+                    if q.qsize() > 60:
+                        try:
+                            q.get_nowait()
+                        except asyncio.QueueEmpty:
+                            pass
+                    try:
+                        q.put_nowait(chunk)
+                    except Exception:
+                        pass
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            log.debug("MP3 stdout reader ended: %s", exc)
 
     async def write_pcm(self, pcm: bytes):
         if self.closed or not pcm:
             return
-        # Write to PulseAudio processes
+        self.frames_received += 1
+
+        # 1. Write to PulseAudio processes
         dead_procs = []
         for proc in self.paplay_procs:
             if proc.returncode is not None or not proc.stdin:
@@ -235,15 +288,11 @@ class ActiveSession:
             if dp in self.paplay_procs:
                 self.paplay_procs.remove(dp)
 
-        # Push to local LAN WAV HTTP queues
-        for q in list(self.wav_queues):
-            if q.qsize() > 60:
-                try:
-                    q.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
+        # 2. Write to local LAN MP3 encoder
+        if self.mp3_proc and self.mp3_proc.returncode is None and self.mp3_proc.stdin:
             try:
-                q.put_nowait(pcm)
+                self.mp3_proc.stdin.write(pcm)
+                await self.mp3_proc.stdin.drain()
             except Exception:
                 pass
 
@@ -253,6 +302,9 @@ class ActiveSession:
         self.closed = True
         if self.pump_task and not self.pump_task.done():
             self.pump_task.cancel()
+        if self.mp3_reader_task and not self.mp3_reader_task.done():
+            self.mp3_reader_task.cancel()
+
         for proc in self.paplay_procs:
             try:
                 if proc.stdin:
@@ -261,16 +313,36 @@ class ActiveSession:
             except Exception:
                 pass
         self.paplay_procs.clear()
-        for q in list(self.wav_queues):
+
+        if self.mp3_proc:
+            try:
+                if self.mp3_proc.stdin:
+                    self.mp3_proc.stdin.close()
+                self.mp3_proc.terminate()
+            except Exception:
+                pass
+            self.mp3_proc = None
+
+        for q in list(self.mp3_queues):
             try:
                 q.put_nowait(None)
             except Exception:
                 pass
-        self.wav_queues.clear()
+        self.mp3_queues.clear()
+
         try:
-            await self.pc.close()
+            if self.pc.connectionState != "closed":
+                await self.pc.close()
         except Exception:
             pass
+
+        log.info(
+            "Session %s closed (dur=%.1fs, frames=%d, mp3Bytes=%d)",
+            self.session_id,
+            time.time() - self.started_at,
+            self.frames_received,
+            self.mp3_bytes_out,
+        )
 
 
 class LumiLivePaAddon:
@@ -356,6 +428,19 @@ class LumiLivePaAddon:
         except Exception as exc:
             log.debug("Supervisor network/info fallback: %s", exc)
 
+    async def get_ha_entity_state(self, entity_id: str) -> Optional[str]:
+        if not SUPERVISOR_TOKEN or not self.http_session:
+            return None
+        try:
+            headers = {"Authorization": f"Bearer {SUPERVISOR_TOKEN}"}
+            async with self.http_session.get(f"{SUPERVISOR_URL}/core/api/states/{entity_id}", headers=headers, timeout=4) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    return str(data.get("state") or "unknown")
+        except Exception:
+            pass
+        return None
+
     async def fetch_ha_media_players(self) -> List[Dict[str, Any]]:
         if not SUPERVISOR_TOKEN or not self.http_session:
             return []
@@ -394,6 +479,22 @@ class LumiLivePaAddon:
             "Authorization": f"Bearer {SUPERVISOR_TOKEN}",
             "Content-Type": "application/json",
         }
+        for eid in entity_ids:
+            st = await self.get_ha_entity_state(eid)
+            if st in ("unavailable", "unknown"):
+                log.warning("Target HA entity %s is currently '%s' (speaker offline in HA!)", eid, st)
+            elif st == "off":
+                try:
+                    async with self.http_session.post(
+                        f"{SUPERVISOR_URL}/core/api/services/media_player/turn_on",
+                        headers=headers,
+                        json={"entity_id": eid},
+                        timeout=4,
+                    ) as _:
+                        pass
+                except Exception:
+                    pass
+
         for eid, vol in volumes.items():
             try:
                 async with self.http_session.post(
@@ -405,6 +506,7 @@ class LumiLivePaAddon:
                     pass
             except Exception:
                 pass
+
         try:
             async with self.http_session.post(
                 f"{SUPERVISOR_URL}/core/api/services/media_player/play_media",
@@ -416,11 +518,12 @@ class LumiLivePaAddon:
                 },
                 timeout=20,
             ) as resp:
-                log.info("Triggered HA play_media (%s) -> HTTP %s", ",".join(entity_ids), resp.status)
+                txt = (await resp.text())[:200]
+                log.info("Triggered HA play_media (%s -> %s) -> HTTP %s %s", ",".join(entity_ids), media_url, resp.status, txt if resp.status >= 400 else "")
         except Exception as exc:
             log.warning("HA play_media note: %s", exc)
 
-    async def play_test_chime_for_speaker(self, speaker: Dict[str, Any]):
+    async def play_test_chime_for_speaker(self, speaker: Dict[str, Any]) -> str:
         stype = speaker.get("type", "audio_sink")
         target = str(speaker.get("target") or "default").strip()
         if stype == "audio_sink":
@@ -443,11 +546,19 @@ class LumiLivePaAddon:
                 stderr=asyncio.subprocess.PIPE,
                 env=get_pulse_env(),
             )
-            await proc.communicate(CHIME_PCM)
+            _, err = await proc.communicate(CHIME_PCM)
+            if proc.returncode != 0:
+                raise RuntimeError(f"paplay failed: {err.decode(errors='ignore').strip()}")
+            return f"Local audio chime played on {speaker['name']}"
         elif stype == "ha_media_player" and target:
-            chime_url = f"http://{self.lan_ip}:{self.lan_port}/lan-chime.wav?t={int(time.time() * 1000)}"
+            st = await self.get_ha_entity_state(target)
+            if st in ("unavailable", "unknown"):
+                raise RuntimeError(f"{target} is currently '{st}' in Home Assistant (speaker is offline)")
+            chime_url = f"http://{self.lan_ip}:{self.lan_port}/lan-chime.mp3?t={int(time.time() * 1000)}"
             vols = {target: speaker["volume"]} if isinstance(speaker.get("volume"), (int, float)) else {}
             await self.ha_play_media([target], chime_url, vols)
+            return f"LAN MP3 chime sent to {speaker['name']} ({target}, state={st})"
+        return "Done"
 
     async def sync_speakers_to_server(self):
         if not self.connected_to_server:
@@ -509,7 +620,12 @@ class LumiLivePaAddon:
             spk = next((s for s in self.speakers if s["id"] == spk_id), None)
             if spk:
                 log.info("Playing test chime on speaker '%s'", spk["name"])
-                asyncio.create_task(self.play_test_chime_for_speaker(spk))
+                async def _run():
+                    try:
+                        await self.play_test_chime_for_speaker(spk)
+                    except Exception as exc:
+                        log.warning("Test chime failed for %s: %s", spk["name"], exc)
+                asyncio.create_task(_run())
 
         @self.sio.on("pa_webrtc_offer")
         async def on_webrtc_offer(data):
@@ -582,7 +698,6 @@ class LumiLivePaAddon:
                 answer = await pc.createAnswer()
                 await pc.setLocalDescription(answer)
 
-                # Apply any ICE candidates that arrived before setRemoteDescription completed
                 for cand_obj in list(self.pending_ice):
                     await self._apply_ice_candidate(pc, cand_obj)
                 self.pending_ice.clear()
@@ -637,7 +752,7 @@ class LumiLivePaAddon:
         except Exception as exc:
             log.debug("ICE candidate skipped: %s", exc)
 
-    # ================= HTTP INGRESS & LOCAL LAN WAV SERVER =================
+    # ================= HTTP INGRESS & LOCAL LAN MP3 SERVER =================
     def build_web_app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/", self.handle_index)
@@ -648,10 +763,10 @@ class LumiLivePaAddon:
         app.router.add_post("/api/speakers", self.handle_save_speaker)
         app.router.add_delete("/api/speakers/{speaker_id}", self.handle_delete_speaker)
         app.router.add_post("/api/speakers/{speaker_id}/test", self.handle_test_speaker)
-        app.router.add_get("/lan-chime.wav", self.handle_lan_chime, allow_head=False)
-        app.router.add_head("/lan-chime.wav", self.handle_lan_chime_head)
-        app.router.add_get("/lan-live/{session_id}.wav", self.handle_lan_live_wav, allow_head=False)
-        app.router.add_head("/lan-live/{session_id}.wav", self.handle_lan_live_wav_head)
+        app.router.add_get("/lan-chime.mp3", self.handle_lan_chime, allow_head=False)
+        app.router.add_head("/lan-chime.mp3", self.handle_lan_chime_head)
+        app.router.add_get("/lan-live/{session_id}.mp3", self.handle_lan_live_mp3, allow_head=False)
+        app.router.add_head("/lan-live/{session_id}.mp3", self.handle_lan_live_mp3_head)
         return app
 
     async def handle_index(self, request: web.Request) -> web.Response:
@@ -774,67 +889,69 @@ class LumiLivePaAddon:
         if not spk:
             return web.json_response({"success": False, "error": "Speaker not found"}, status=404)
         try:
-            await self.play_test_chime_for_speaker(spk)
-            return web.json_response({"success": True, "message": f"Test chime sent to {spk['name']}"})
+            msg = await self.play_test_chime_for_speaker(spk)
+            return web.json_response({"success": True, "message": msg})
         except Exception as exc:
-            return web.json_response({"success": False, "error": str(exc)}, status=500)
+            return web.json_response({"success": False, "error": str(exc)}, status=400)
 
     async def handle_lan_chime_head(self, request: web.Request) -> web.Response:
         return web.Response(headers={
-            "Content-Type": "audio/wav",
-            "Content-Length": str(len(CHIME_WAV)),
+            "Content-Type": "audio/mpeg",
+            "Content-Length": str(len(CHIME_MP3)),
             "Accept-Ranges": "bytes",
             "Cache-Control": "no-cache",
         })
 
     async def handle_lan_chime(self, request: web.Request) -> web.Response:
-        return web.Response(body=CHIME_WAV, headers={
-            "Content-Type": "audio/wav",
-            "Content-Length": str(len(CHIME_WAV)),
+        log.info("Speaker fetched /lan-chime.mp3 (ip=%s, ua=%s)", request.remote, request.headers.get("User-Agent", ""))
+        return web.Response(body=CHIME_MP3, headers={
+            "Content-Type": "audio/mpeg",
+            "Content-Length": str(len(CHIME_MP3)),
             "Accept-Ranges": "bytes",
             "Cache-Control": "no-cache",
         })
 
-    async def handle_lan_live_wav_head(self, request: web.Request) -> web.Response:
+    async def handle_lan_live_mp3_head(self, request: web.Request) -> web.Response:
         sid = request.match_info["session_id"]
         if not self.active_session or self.active_session.session_id != sid:
             return web.Response(status=404)
         return web.Response(headers={
-            "Content-Type": "audio/wav",
+            "Content-Type": "audio/mpeg",
             "Accept-Ranges": "none",
             "Cache-Control": "no-cache, no-store",
+            "icy-name": "Lumi Live PA",
+            "icy-br": "320",
         })
 
-    async def handle_lan_live_wav(self, request: web.Request) -> web.StreamResponse:
+    async def handle_lan_live_mp3(self, request: web.Request) -> web.StreamResponse:
         sid = request.match_info["session_id"]
         sess = self.active_session
         if not sess or sess.session_id != sid or sess.closed:
             return web.Response(status=404, text="Stream not active")
 
+        log.info("Speaker connected to LAN MP3 stream %s (ip=%s, ua=%s)", sid, request.remote, request.headers.get("User-Agent", ""))
         resp = web.StreamResponse(
             status=200,
             headers={
-                "Content-Type": "audio/wav",
+                "Content-Type": "audio/mpeg",
                 "Accept-Ranges": "none",
                 "Cache-Control": "no-cache, no-store",
                 "Connection": "keep-alive",
+                "icy-name": "Lumi Live PA",
+                "icy-br": "320",
             },
         )
         await resp.prepare(request)
-        await resp.write(build_wav_header(0x7FFFF000, SAMPLE_RATE, CHANNELS))
-        if sess.play_chime:
-            await resp.write(CHIME_PCM)
-        else:
-            await resp.write(b"\x00" * 16384)
+        if PREROLL_MP3:
+            await resp.write(PREROLL_MP3)
 
         q: asyncio.Queue = asyncio.Queue()
-        sess.wav_queues.add(q)
+        sess.mp3_queues.add(q)
         try:
             while not sess.closed:
                 try:
-                    chunk = await asyncio.wait_for(q.get(), timeout=1.0)
+                    chunk = await asyncio.wait_for(q.get(), timeout=2.0)
                 except asyncio.TimeoutError:
-                    await resp.write(b"\x00" * 3840)
                     continue
                 if chunk is None:
                     break
@@ -842,7 +959,8 @@ class LumiLivePaAddon:
         except Exception:
             pass
         finally:
-            sess.wav_queues.discard(q)
+            sess.mp3_queues.discard(q)
+            log.info("Speaker disconnected from LAN MP3 stream %s", sid)
         return resp
 
     async def socketio_loop(self):
@@ -862,7 +980,7 @@ class LumiLivePaAddon:
         await self.discover_lan_ip_from_supervisor()
 
         web_app = self.build_web_app()
-        runner = web.AppRunner(web_app)
+        runner = web.AppRunner(web_app, access_log=None)
         await runner.setup()
         site = web.TCPSite(runner, "0.0.0.0", self.lan_port)
         await site.start()
