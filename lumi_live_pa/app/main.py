@@ -24,7 +24,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("lumi_live_pa")
 
-ADDON_VERSION = "1.0.0"
+ADDON_VERSION = "1.0.1"
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE = DATA_DIR / "lumi_pa_state.json"
@@ -648,9 +648,9 @@ class LumiLivePaAddon:
         app.router.add_post("/api/speakers", self.handle_save_speaker)
         app.router.add_delete("/api/speakers/{speaker_id}", self.handle_delete_speaker)
         app.router.add_post("/api/speakers/{speaker_id}/test", self.handle_test_speaker)
-        app.router.add_get("/lan-chime.wav", self.handle_lan_chime)
+        app.router.add_get("/lan-chime.wav", self.handle_lan_chime, allow_head=False)
         app.router.add_head("/lan-chime.wav", self.handle_lan_chime_head)
-        app.router.add_get("/lan-live/{session_id}.wav", self.handle_lan_live_wav)
+        app.router.add_get("/lan-live/{session_id}.wav", self.handle_lan_live_wav, allow_head=False)
         app.router.add_head("/lan-live/{session_id}.wav", self.handle_lan_live_wav_head)
         return app
 
