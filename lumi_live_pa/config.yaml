@@ -1,6 +1,6 @@
 name: "Lumi Live PA"
 description: "Zero-latency WebRTC live speaker receiver & Public Address bridge with unique pairing token"
-version: "1.0.2"
+version: "1.0.3"
 slug: "lumi_live_pa"
 url: "https://github.com/DrasisAutomation/Live-PA"
 init: false
@@ -10,7 +10,7 @@ arch:
 startup: services
 boot: auto
 ingress: true
-ingress_port: 8095
+ingress_port: 8765
 panel_icon: "mdi:bullhorn"
 panel_title: "Lumi Live PA"
 host_network: true
@@ -20,8 +20,6 @@ hassio_api: true
 options:
   server_url: "https://sip.lumiphone.in"
   site_name: "Home Assistant Live PA"
-  lan_port: 8095
 schema:
   server_url: url
   site_name: str
-  lan_port: port

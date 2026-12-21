@@ -5,6 +5,3 @@ configuration:
   site_name:
     name: Site / Location Name
     description: Friendly name shown on the Lumi Live PA send page when paired with your token.
-  lan_port:
-    name: Local Web UI & LAN Stream Port
-    description: Port used for Home Assistant Ingress UI and local LAN MP3 speaker streaming (default 8095).

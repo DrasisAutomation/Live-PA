@@ -24,7 +24,8 @@ logging.basicConfig(
 )
 log = logging.getLogger("lumi_live_pa")
 
-ADDON_VERSION = "1.0.2"
+ADDON_VERSION = "1.0.3"
+INGRESS_PORT = 8765
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE = DATA_DIR / "lumi_pa_state.json"
@@ -50,7 +51,7 @@ def load_options() -> Dict[str, Any]:
     defaults = {
         "server_url": os.environ.get("LUMI_SERVER_URL", "https://sip.lumiphone.in"),
         "site_name": os.environ.get("LUMI_SITE_NAME", "Home Assistant Live PA"),
-        "lan_port": int(os.environ.get("LUMI_LAN_PORT", "8095")),
+        "lan_port": INGRESS_PORT,
     }
     if OPTIONS_FILE.exists():
         try:
@@ -60,8 +61,6 @@ def load_options() -> Dict[str, Any]:
                     defaults["server_url"] = str(raw["server_url"]).strip().rstrip("/")
                 if raw.get("site_name"):
                     defaults["site_name"] = str(raw["site_name"]).strip()
-                if raw.get("lan_port"):
-                    defaults["lan_port"] = int(raw["lan_port"])
         except Exception as exc:
             log.warning("Could not read options.json: %s", exc)
     return defaults
