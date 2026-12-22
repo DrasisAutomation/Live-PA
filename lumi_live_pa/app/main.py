@@ -24,7 +24,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("lumi_live_pa")
 
-ADDON_VERSION = "1.0.3"
+ADDON_VERSION = "1.0.4"
 INGRESS_PORT = 8765
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -67,45 +67,55 @@ def load_options() -> Dict[str, Any]:
 
 
 def build_chime_pcm_stereo(sample_rate: int = SAMPLE_RATE) -> bytes:
-    dur = 0.45
+    dur = 0.75
     total = int(sample_rate * dur)
     buf = bytearray(total * 4)
     for i in range(total):
         t = i / sample_rate
-        if t < 0.20:
-            env = min(1.0, t / 0.012) * math.exp(-t * 8.0)
-            s = (math.sin(2.0 * math.pi * 659.25 * t) * 0.65 + math.sin(2.0 * math.pi * 1318.5 * t) * 0.2) * env
-        else:
-            t2 = t - 0.18
-            env = min(1.0, t2 / 0.012) * math.exp(-t2 * 7.0)
-            s = (math.sin(2.0 * math.pi * 880.0 * t2) * 0.7 + math.sin(2.0 * math.pi * 1760.0 * t2) * 0.18) * env
-        val = max(-32767, min(32767, int(round(s * 18000))))
+        s = 0.0
+        if t < 0.30:
+            env = min(1.0, t / 0.015) * math.exp(-t * 5.5)
+            s += (math.sin(2.0 * math.pi * 659.25 * t) * 0.65 + math.sin(2.0 * math.pi * 1318.5 * t) * 0.2) * env
+        if t >= 0.24:
+            t2 = t - 0.24
+            env2 = min(1.0, t2 / 0.015) * math.exp(-t2 * 4.8)
+            s += (math.sin(2.0 * math.pi * 880.0 * t2) * 0.7 + math.sin(2.0 * math.pi * 1760.0 * t2) * 0.18) * env2
+        val = max(-32767, min(32767, int(round(s * 20000))))
         struct.pack_into("<hh", buf, i * 4, val, val)
     return bytes(buf)
 
 
-def encode_pcm_stereo_to_mp3(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
-    proc = subprocess.run(
-        [
-            "ffmpeg", "-hide_banner", "-loglevel", "error",
-            "-probesize", "32", "-analyzeduration", "0",
-            "-f", "s16le", "-ar", str(sample_rate), "-ac", "2", "-i", "pipe:0",
-            "-c:a", "libmp3lame", "-b:a", "320k", "-ar", "44100", "-ac", "2",
-            "-write_xing", "0", "-id3v2_version", "0",
-            "-f", "mp3", "pipe:1",
-        ],
-        input=pcm,
-        capture_output=True,
-        timeout=10,
-    )
+def encode_pcm_stereo_to_mp3(pcm: bytes, sample_rate: int = SAMPLE_RATE, streaming: bool = False) -> bytes:
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-probesize", "32", "-analyzeduration", "0",
+        "-f", "s16le", "-ar", str(sample_rate), "-ac", "2", "-i", "pipe:0",
+        "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+    ]
+    if streaming:
+        cmd.extend(["-write_xing", "0", "-id3v2_version", "0"])
+    cmd.extend(["-f", "mp3", "pipe:1"])
+    proc = subprocess.run(cmd, input=pcm, capture_output=True, timeout=10)
     if proc.returncode == 0 and proc.stdout:
         return proc.stdout
     raise RuntimeError(f"ffmpeg chime encode failed: {proc.stderr.decode(errors='ignore')}")
 
 
+# 0.30s silence lead-in + 0.75s ding-dong chime + 0.50s tail (~1.55s total so speakers wake amp cleanly)
 CHIME_PCM = build_chime_pcm_stereo()
-CHIME_MP3 = encode_pcm_stereo_to_mp3(b"\x00" * (SAMPLE_RATE * 4 // 10) + CHIME_PCM + b"\x00" * (SAMPLE_RATE * 4 // 5))
-PREROLL_MP3 = encode_pcm_stereo_to_mp3(b"\x00" * (SAMPLE_RATE * 4 // 5))
+CHIME_MP3 = encode_pcm_stereo_to_mp3(
+    b"\x00" * (SAMPLE_RATE * 4 * 3 // 10) + CHIME_PCM + b"\x00" * (SAMPLE_RATE * 4 // 2),
+    streaming=False,
+)
+PREROLL_MP3 = encode_pcm_stereo_to_mp3(b"\x00" * (SAMPLE_RATE * 4 // 4), streaming=True)
+
+
+def find_mp3_frame_sync(data: bytes) -> int:
+    # MPEG-1 Layer III 44.1kHz stereo frame sync header starts with 0xFF 0xFB or 0xFF 0xFA
+    for i in range(len(data) - 1):
+        if data[i] == 0xFF and (data[i + 1] & 0xE0) == 0xE0:
+            return i
+    return -1
 
 
 def get_pulse_env() -> Dict[str, str]:
@@ -177,15 +187,15 @@ class ActiveSession:
         sink_targets = [s for s in self.target_speakers if s.get("type") == "audio_sink"]
         ha_targets = [s for s in self.target_speakers if s.get("type") == "ha_media_player"]
 
-        # 1. Zero-latency PulseAudio outputs (Bluetooth / AUX / USB)
+        # 1. Zero-latency PulseAudio outputs (Bluetooth / AUX / USB) using native raw-PCM pacat
         for spk in sink_targets:
             cmd = [
-                "paplay",
-                "--raw",
+                "pacat",
+                "--playback",
                 f"--rate={SAMPLE_RATE}",
                 f"--channels={CHANNELS}",
                 "--format=s16le",
-                "--latency-msec=40",
+                "--latency-msec=120",
             ]
             target = str(spk.get("target") or "").strip()
             if target and target != "default":
@@ -205,11 +215,11 @@ class ActiveSession:
                 if self.play_chime and proc.stdin:
                     proc.stdin.write(CHIME_PCM)
                     await proc.stdin.drain()
-                log.info("Started zero-latency paplay for '%s' (device=%s)", spk.get("name"), target or "default")
+                log.info("Started zero-latency pacat for '%s' (device=%s)", spk.get("name"), target or "default")
             except Exception as exc:
-                log.error("Failed to start paplay for %s: %s", spk.get("name"), exc)
+                log.error("Failed to start pacat for %s: %s", spk.get("name"), exc)
 
-        # 2. Local LAN low-latency 320kbps MP3 stream for HA media_player entities (Smart Stream / WiiM / Sonos / Cast / DLNA)
+        # 2. Local LAN low-latency 192kbps CBR MP3 stream for HA media_player entities (Smart Stream / WiiM / Sonos / Cast / DLNA)
         if ha_targets:
             try:
                 self.mp3_proc = await asyncio.create_subprocess_exec(
@@ -217,7 +227,7 @@ class ActiveSession:
                     "-probesize", "32", "-analyzeduration", "0",
                     "-fflags", "+nobuffer", "-flags", "+low_delay",
                     "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-i", "pipe:0",
-                    "-c:a", "libmp3lame", "-b:a", "320k", "-ar", "44100", "-ac", "2",
+                    "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", "-ac", "2",
                     "-write_xing", "0", "-id3v2_version", "0",
                     "-flush_packets", "1", "-fflags", "+flush_packets",
                     "-f", "mp3", "pipe:1",
@@ -527,11 +537,12 @@ class LumiLivePaAddon:
         target = str(speaker.get("target") or "default").strip()
         if stype == "audio_sink":
             cmd = [
-                "paplay",
-                "--raw",
+                "pacat",
+                "--playback",
                 f"--rate={SAMPLE_RATE}",
                 f"--channels={CHANNELS}",
                 "--format=s16le",
+                "--latency-msec=120",
             ]
             if target and target != "default":
                 cmd.append(f"--device={target}")
@@ -547,7 +558,7 @@ class LumiLivePaAddon:
             )
             _, err = await proc.communicate(CHIME_PCM)
             if proc.returncode != 0:
-                raise RuntimeError(f"paplay failed: {err.decode(errors='ignore').strip()}")
+                raise RuntimeError(f"pacat failed: {err.decode(errors='ignore').strip()}")
             return f"Local audio chime played on {speaker['name']}"
         elif stype == "ha_media_player" and target:
             st = await self.get_ha_entity_state(target)
@@ -670,7 +681,9 @@ class LumiLivePaAddon:
                             for of in out_frames:
                                 if of is None:
                                     continue
-                                pcm = bytes(of.planes[0])
+                                # Slice strictly to valid sample bytes (strips FFmpeg plane alignment padding that causes crackling!)
+                                valid_len = of.samples * CHANNELS * SAMPLE_WIDTH
+                                pcm = bytes(of.planes[0])[:valid_len]
                                 if pcm:
                                     await sess.write_pcm(pcm)
                     except asyncio.CancelledError:
@@ -902,13 +915,31 @@ class LumiLivePaAddon:
         })
 
     async def handle_lan_chime(self, request: web.Request) -> web.Response:
-        log.info("Speaker fetched /lan-chime.mp3 (ip=%s, ua=%s)", request.remote, request.headers.get("User-Agent", ""))
-        return web.Response(body=CHIME_MP3, headers={
+        total = len(CHIME_MP3)
+        rng = request.headers.get("Range")
+        log.info("Speaker fetched /lan-chime.mp3 (ip=%s, range=%s, ua=%s)", request.remote, rng or "full", request.headers.get("User-Agent", ""))
+        base_headers = {
             "Content-Type": "audio/mpeg",
-            "Content-Length": str(len(CHIME_MP3)),
             "Accept-Ranges": "bytes",
             "Cache-Control": "no-cache",
-        })
+        }
+        if rng and rng.startswith("bytes="):
+            try:
+                spec = rng.split("=", 1)[1].split(",")[0].strip()
+                start_s, end_s = spec.split("-", 1)
+                start = int(start_s) if start_s else 0
+                end = min(total - 1, int(end_s)) if end_s else total - 1
+                if 0 <= start <= end < total:
+                    part = CHIME_MP3[start : end + 1]
+                    headers = dict(base_headers)
+                    headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+                    headers["Content-Length"] = str(len(part))
+                    return web.Response(status=206, body=part, headers=headers)
+            except Exception:
+                pass
+        headers = dict(base_headers)
+        headers["Content-Length"] = str(total)
+        return web.Response(body=CHIME_MP3, headers=headers)
 
     async def handle_lan_live_mp3_head(self, request: web.Request) -> web.Response:
         sid = request.match_info["session_id"]
@@ -919,7 +950,7 @@ class LumiLivePaAddon:
             "Accept-Ranges": "none",
             "Cache-Control": "no-cache, no-store",
             "icy-name": "Lumi Live PA",
-            "icy-br": "320",
+            "icy-br": "192",
         })
 
     async def handle_lan_live_mp3(self, request: web.Request) -> web.StreamResponse:
@@ -937,7 +968,7 @@ class LumiLivePaAddon:
                 "Cache-Control": "no-cache, no-store",
                 "Connection": "keep-alive",
                 "icy-name": "Lumi Live PA",
-                "icy-br": "320",
+                "icy-br": "192",
             },
         )
         await resp.prepare(request)
@@ -946,6 +977,7 @@ class LumiLivePaAddon:
 
         q: asyncio.Queue = asyncio.Queue()
         sess.mp3_queues.add(q)
+        synced = False
         try:
             while not sess.closed:
                 try:
@@ -954,6 +986,12 @@ class LumiLivePaAddon:
                     continue
                 if chunk is None:
                     break
+                if not synced:
+                    idx = find_mp3_frame_sync(chunk)
+                    if idx < 0:
+                        continue
+                    chunk = chunk[idx:]
+                    synced = True
                 await resp.write(chunk)
         except Exception:
             pass
