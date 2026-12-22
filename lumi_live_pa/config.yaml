@@ -1,6 +1,6 @@
 name: "Lumi Live PA"
 description: "Zero-latency WebRTC live speaker receiver & Public Address bridge with unique pairing token"
-version: "1.0.4"
+version: "1.0.5"
 slug: "lumi_live_pa"
 url: "https://github.com/DrasisAutomation/Live-PA"
 init: false

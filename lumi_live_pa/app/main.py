@@ -24,7 +24,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("lumi_live_pa")
 
-ADDON_VERSION = "1.0.4"
+ADDON_VERSION = "1.0.5"
 INGRESS_PORT = 8765
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -67,20 +67,20 @@ def load_options() -> Dict[str, Any]:
 
 
 def build_chime_pcm_stereo(sample_rate: int = SAMPLE_RATE) -> bytes:
-    dur = 0.75
+    dur = 1.05
     total = int(sample_rate * dur)
     buf = bytearray(total * 4)
     for i in range(total):
         t = i / sample_rate
         s = 0.0
-        if t < 0.30:
-            env = min(1.0, t / 0.015) * math.exp(-t * 5.5)
-            s += (math.sin(2.0 * math.pi * 659.25 * t) * 0.65 + math.sin(2.0 * math.pi * 1318.5 * t) * 0.2) * env
-        if t >= 0.24:
-            t2 = t - 0.24
-            env2 = min(1.0, t2 / 0.015) * math.exp(-t2 * 4.8)
-            s += (math.sin(2.0 * math.pi * 880.0 * t2) * 0.7 + math.sin(2.0 * math.pi * 1760.0 * t2) * 0.18) * env2
-        val = max(-32767, min(32767, int(round(s * 20000))))
+        if t < 0.42:
+            env = min(1.0, t / 0.012) * math.exp(-t * 4.2)
+            s += (math.sin(2.0 * math.pi * 659.25 * t) * 0.72 + math.sin(2.0 * math.pi * 1318.5 * t) * 0.22) * env
+        if t >= 0.30:
+            t2 = t - 0.30
+            env2 = min(1.0, t2 / 0.012) * math.exp(-t2 * 3.4)
+            s += (math.sin(2.0 * math.pi * 880.0 * t2) * 0.78 + math.sin(2.0 * math.pi * 1760.0 * t2) * 0.20) * env2
+        val = max(-32767, min(32767, int(round(s * 26000))))
         struct.pack_into("<hh", buf, i * 4, val, val)
     return bytes(buf)
 
@@ -101,11 +101,20 @@ def encode_pcm_stereo_to_mp3(pcm: bytes, sample_rate: int = SAMPLE_RATE, streami
     raise RuntimeError(f"ffmpeg chime encode failed: {proc.stderr.decode(errors='ignore')}")
 
 
-# 0.30s silence lead-in + 0.75s ding-dong chime + 0.50s tail (~1.55s total so speakers wake amp cleanly)
+# Rich 1.05s ding-dong chime
 CHIME_PCM = build_chime_pcm_stereo()
+# Extra 0.35s trailing silence so PulseAudio pacat drains completely before EOF
+CHIME_PCM_PACAT = CHIME_PCM + (b"\x00" * (SAMPLE_RATE * 4 * 35 // 100))
+# Standalone /lan-chime.mp3 (~3.0s total: 0.80s wake-up lead-in + 1.05s chime + 1.15s tail)
+# Ensures Wi-Fi speakers (WiiM/Sonos/Cast/DLNA) fill HTTP buffer & wake amp before chime plays
 CHIME_MP3 = encode_pcm_stereo_to_mp3(
-    b"\x00" * (SAMPLE_RATE * 4 * 3 // 10) + CHIME_PCM + b"\x00" * (SAMPLE_RATE * 4 // 2),
+    (b"\x00" * (SAMPLE_RATE * 4 * 8 // 10)) + CHIME_PCM + (b"\x00" * (SAMPLE_RATE * 4 * 115 // 100)),
     streaming=False,
+)
+# Stream-inline chime prepended inside /lan-live/<sid>.mp3 right when the speaker connects (zero Xing/ID3 headers)
+CHIME_STREAM_MP3 = encode_pcm_stereo_to_mp3(
+    (b"\x00" * (SAMPLE_RATE * 4 * 3 // 10)) + CHIME_PCM + (b"\x00" * (SAMPLE_RATE * 4 * 15 // 100)),
+    streaming=True,
 )
 PREROLL_MP3 = encode_pcm_stereo_to_mp3(b"\x00" * (SAMPLE_RATE * 4 // 4), streaming=True)
 
@@ -236,10 +245,8 @@ class ActiveSession:
                     stderr=asyncio.subprocess.PIPE,
                 )
                 if self.mp3_proc.stdin:
-                    if self.play_chime:
-                        self.mp3_proc.stdin.write(CHIME_PCM)
-                    else:
-                        self.mp3_proc.stdin.write(b"\x00" * (SAMPLE_RATE * 4 // 12))
+                    # Prime encoder with tiny silence; chime is injected directly on speaker HTTP connect so it is never dropped
+                    self.mp3_proc.stdin.write(b"\x00" * (SAMPLE_RATE * 4 // 12))
                     await self.mp3_proc.stdin.drain()
 
                 self.mp3_reader_task = asyncio.create_task(self._read_mp3_stdout())
@@ -556,7 +563,7 @@ class LumiLivePaAddon:
                 stderr=asyncio.subprocess.PIPE,
                 env=get_pulse_env(),
             )
-            _, err = await proc.communicate(CHIME_PCM)
+            _, err = await proc.communicate(CHIME_PCM_PACAT)
             if proc.returncode != 0:
                 raise RuntimeError(f"pacat failed: {err.decode(errors='ignore').strip()}")
             return f"Local audio chime played on {speaker['name']}"
@@ -972,7 +979,10 @@ class LumiLivePaAddon:
             },
         )
         await resp.prepare(request)
-        if PREROLL_MP3:
+        if sess.play_chime and CHIME_STREAM_MP3:
+            log.info("Injecting wake-up chime into LAN MP3 stream %s (%d bytes)", sid, len(CHIME_STREAM_MP3))
+            await resp.write(CHIME_STREAM_MP3)
+        elif PREROLL_MP3:
             await resp.write(PREROLL_MP3)
 
         q: asyncio.Queue = asyncio.Queue()
