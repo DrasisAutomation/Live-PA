@@ -24,7 +24,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("lumi_live_pa")
 
-ADDON_VERSION = "1.0.5"
+ADDON_VERSION = "1.0.6"
 INGRESS_PORT = 8765
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -90,7 +90,7 @@ def encode_pcm_stereo_to_mp3(pcm: bytes, sample_rate: int = SAMPLE_RATE, streami
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-probesize", "32", "-analyzeduration", "0",
         "-f", "s16le", "-ar", str(sample_rate), "-ac", "2", "-i", "pipe:0",
-        "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+        "-c:a", "libmp3lame", "-b:a", "320k", "-reservoir", "0", "-ar", "44100", "-ac", "2",
     ]
     if streaming:
         cmd.extend(["-write_xing", "0", "-id3v2_version", "0"])
@@ -116,7 +116,7 @@ CHIME_STREAM_MP3 = encode_pcm_stereo_to_mp3(
     (b"\x00" * (SAMPLE_RATE * 4 * 3 // 10)) + CHIME_PCM + (b"\x00" * (SAMPLE_RATE * 4 * 15 // 100)),
     streaming=True,
 )
-PREROLL_MP3 = encode_pcm_stereo_to_mp3(b"\x00" * (SAMPLE_RATE * 4 // 4), streaming=True)
+PREROLL_MP3 = encode_pcm_stereo_to_mp3(b"\x00" * (SAMPLE_RATE * 4 // 20), streaming=True)
 
 
 def find_mp3_frame_sync(data: bytes) -> int:
@@ -204,7 +204,7 @@ class ActiveSession:
                 f"--rate={SAMPLE_RATE}",
                 f"--channels={CHANNELS}",
                 "--format=s16le",
-                "--latency-msec=120",
+                "--latency-msec=40",
             ]
             target = str(spk.get("target") or "").strip()
             if target and target != "default":
@@ -228,25 +228,25 @@ class ActiveSession:
             except Exception as exc:
                 log.error("Failed to start pacat for %s: %s", spk.get("name"), exc)
 
-        # 2. Local LAN low-latency 192kbps CBR MP3 stream for HA media_player entities (Smart Stream / WiiM / Sonos / Cast / DLNA)
+        # 2. Local LAN ultra-low-latency 320kbps CBR MP3 stream (fills Wi-Fi speaker HTTP pre-buffer at 40 KB/s with zero bit reservoir)
         if ha_targets:
             try:
                 self.mp3_proc = await asyncio.create_subprocess_exec(
                     "ffmpeg", "-hide_banner", "-loglevel", "error",
                     "-probesize", "32", "-analyzeduration", "0",
-                    "-fflags", "+nobuffer", "-flags", "+low_delay",
+                    "-fflags", "+nobuffer+flush_packets", "-flags", "+low_delay",
                     "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-i", "pipe:0",
-                    "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                    "-c:a", "libmp3lame", "-b:a", "320k", "-reservoir", "0", "-ar", "44100", "-ac", "2",
                     "-write_xing", "0", "-id3v2_version", "0",
-                    "-flush_packets", "1", "-fflags", "+flush_packets",
+                    "-flush_packets", "1",
                     "-f", "mp3", "pipe:1",
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
                 if self.mp3_proc.stdin:
-                    # Prime encoder with tiny silence; chime is injected directly on speaker HTTP connect so it is never dropped
-                    self.mp3_proc.stdin.write(b"\x00" * (SAMPLE_RATE * 4 // 12))
+                    # Prime encoder with minimal 20ms silence so first MP3 frames flush immediately
+                    self.mp3_proc.stdin.write(b"\x00" * (SAMPLE_RATE * 4 // 50))
                     await self.mp3_proc.stdin.drain()
 
                 self.mp3_reader_task = asyncio.create_task(self._read_mp3_stdout())
@@ -254,7 +254,7 @@ class ActiveSession:
                 lan_url = f"http://{app_ref.lan_ip}:{app_ref.lan_port}/lan-live/{self.session_id}.mp3"
                 entity_ids = [s["target"] for s in ha_targets if s.get("target")]
                 vols = {s["target"]: s["volume"] for s in ha_targets if s.get("target") and isinstance(s.get("volume"), (int, float))}
-                log.info("Starting local LAN MP3 stream %s -> %s", lan_url, ",".join(entity_ids))
+                log.info("Starting local LAN 320k MP3 stream %s -> %s", lan_url, ",".join(entity_ids))
                 asyncio.create_task(app_ref.ha_play_media(entity_ids, lan_url, vols))
             except Exception as exc:
                 log.error("Failed to start local LAN MP3 encoder: %s", exc)
@@ -265,16 +265,16 @@ class ActiveSession:
             return
         try:
             while not self.closed:
-                chunk = await proc.stdout.read(4096)
+                chunk = await proc.stdout.read(1024)
                 if not chunk:
                     break
                 self.mp3_bytes_out += len(chunk)
                 for q in list(self.mp3_queues):
-                    if q.qsize() > 60:
+                    while q.qsize() > 12:
                         try:
                             q.get_nowait()
                         except asyncio.QueueEmpty:
-                            pass
+                            break
                     try:
                         q.put_nowait(chunk)
                     except Exception:
@@ -495,34 +495,21 @@ class LumiLivePaAddon:
             "Authorization": f"Bearer {SUPERVISOR_TOKEN}",
             "Content-Type": "application/json",
         }
-        for eid in entity_ids:
-            st = await self.get_ha_entity_state(eid)
-            if st in ("unavailable", "unknown"):
-                log.warning("Target HA entity %s is currently '%s' (speaker offline in HA!)", eid, st)
-            elif st == "off":
-                try:
-                    async with self.http_session.post(
-                        f"{SUPERVISOR_URL}/core/api/services/media_player/turn_on",
-                        headers=headers,
-                        json={"entity_id": eid},
-                        timeout=4,
-                    ) as _:
-                        pass
-                except Exception:
-                    pass
 
-        for eid, vol in volumes.items():
+        async def _set_vol(eid: str, vol: float):
             try:
                 async with self.http_session.post(
                     f"{SUPERVISOR_URL}/core/api/services/media_player/volume_set",
                     headers=headers,
                     json={"entity_id": eid, "volume_level": round(float(vol), 2)},
-                    timeout=5,
+                    timeout=4,
                 ) as _:
                     pass
             except Exception:
                 pass
 
+        # Trigger play_media immediately in parallel with volume_set (eliminates sequential pre-flight delay)
+        vol_tasks = [asyncio.create_task(_set_vol(eid, vol)) for eid, vol in volumes.items()]
         try:
             async with self.http_session.post(
                 f"{SUPERVISOR_URL}/core/api/services/media_player/play_media",
@@ -532,12 +519,14 @@ class LumiLivePaAddon:
                     "media_content_id": media_url,
                     "media_content_type": "music",
                 },
-                timeout=20,
+                timeout=15,
             ) as resp:
                 txt = (await resp.text())[:200]
                 log.info("Triggered HA play_media (%s -> %s) -> HTTP %s %s", ",".join(entity_ids), media_url, resp.status, txt if resp.status >= 400 else "")
         except Exception as exc:
             log.warning("HA play_media note: %s", exc)
+        if vol_tasks:
+            await asyncio.gather(*vol_tasks, return_exceptions=True)
 
     async def play_test_chime_for_speaker(self, speaker: Dict[str, Any]) -> str:
         stype = speaker.get("type", "audio_sink")
@@ -549,7 +538,7 @@ class LumiLivePaAddon:
                 f"--rate={SAMPLE_RATE}",
                 f"--channels={CHANNELS}",
                 "--format=s16le",
-                "--latency-msec=120",
+                "--latency-msec=40",
             ]
             if target and target != "default":
                 cmd.append(f"--device={target}")
@@ -957,7 +946,7 @@ class LumiLivePaAddon:
             "Accept-Ranges": "none",
             "Cache-Control": "no-cache, no-store",
             "icy-name": "Lumi Live PA",
-            "icy-br": "192",
+            "icy-br": "320",
         })
 
     async def handle_lan_live_mp3(self, request: web.Request) -> web.StreamResponse:
