@@ -2,295 +2,501 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Lumi Live PA - Lumi Home Center Add-on</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#05070b">
+  <title>Lumi Live PA - Lumi Home Center</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background: #f1f5f9;
-      color: #0f172a;
-      padding: 20px 16px 40px;
+    :root {
+      --bg: #05070b;
+      --bg-elev: #0c1018;
+      --surface: #111723;
+      --surface-hover: #161f30;
+      --hairline: rgba(255, 255, 255, 0.08);
+      --hairline-strong: rgba(255, 255, 255, 0.16);
+      --text: #f3f6fb;
+      --text-dim: #8b95a7;
+      --text-faint: #556074;
+      --cyan: #38bdf8;
+      --cyan-deep: #0284c7;
+      --emerald: #10b981;
+      --crimson: #f43f5e;
     }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      color-scheme: dark;
+      overflow-x: hidden;
+    }
+
+    body::before {
+      content: "";
+      position: fixed;
+      inset: -15% -10% auto -10%;
+      height: 440px;
+      background: radial-gradient(620px 260px at 50% 0%, rgba(56, 189, 248, 0.11), transparent 72%);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .app {
+      position: relative;
+      z-index: 1;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Studio Frosted Topbar (Online Pill + Icon-Only Settings) */
+    .topbar {
+      height: 60px;
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 1px solid var(--hairline);
+      background: rgba(5, 7, 11, 0.8);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      position: sticky;
+      top: 0;
+      z-index: 40;
+    }
+
+    .brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    .brand-icon {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      color: var(--cyan);
+      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .brand-meta { min-width: 0; }
+    .brand-name { font-size: 14.5px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; }
+    .brand-site {
+      font-size: 11.5px; color: var(--text-dim);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px;
+    }
+
+    .top-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+    .conn-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      height: 32px; padding: 0 11px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--hairline);
+      font-size: 11.5px; font-weight: 500; color: var(--text-dim);
+    }
+    .conn-dot { width: 6.5px; height: 6.5px; border-radius: 50%; background: var(--text-faint); }
+    .conn-pill.online {
+      color: #a7f3d0;
+      background: rgba(16, 185, 129, 0.09);
+      border-color: rgba(16, 185, 129, 0.24);
+    }
+    .conn-pill.online .conn-dot { background: var(--emerald); box-shadow: 0 0 8px rgba(16, 185, 129, 0.75); }
+
+    .icon-btn {
+      width: 36px; height: 36px; padding: 0; border-radius: 10px;
+      border: 1px solid var(--hairline-strong);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text); cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+      transition: background 0.15s ease, transform 0.12s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .icon-btn:hover { background: rgba(255, 255, 255, 0.09); }
+    .icon-btn:active { transform: scale(0.95); }
+
+    /* Main Content Stage */
     .wrap {
-      max-width: 860px;
+      width: 100%;
+      max-width: 820px;
       margin: 0 auto;
+      padding: 20px 16px calc(40px + env(safe-area-inset-bottom, 0px));
       display: flex;
       flex-direction: column;
       gap: 16px;
     }
-    .topbar {
-      background: #0f172a;
-      color: #ffffff;
+
+    .live-banner {
+      display: none;
+      align-items: center;
+      gap: 10px;
+      padding: 13px 16px;
       border-radius: 14px;
-      padding: 18px 22px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
+      background: rgba(244, 63, 94, 0.14);
+      border: 1px solid rgba(244, 63, 94, 0.36);
+      color: #fecdd3;
+      font-size: 13px;
+      font-weight: 600;
     }
-    .brand { font-size: 18px; font-weight: 800; }
-    .sub { font-size: 12.5px; color: #94a3b8; margin-top: 2px; }
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      padding: 5px 11px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.4px;
-    }
-    .pill-ok { background: #059669; color: #ffffff; }
-    .pill-muted { background: #334155; color: #cbd5e1; }
-    .pill-live { background: #dc2626; color: #ffffff; }
-    .pill-blue { background: #e0f2fe; color: #0369a1; }
+
     .card {
-      background: #ffffff;
-      border: 1px solid #e2e8f0;
-      border-radius: 14px;
+      background: var(--bg-elev);
+      border: 1px solid var(--hairline);
+      border-radius: 18px;
       padding: 20px;
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
     }
+
     .card-head {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
-      margin-bottom: 14px;
     }
-    .card-title { font-size: 15px; font-weight: 700; color: #0f172a; }
-    .card-sub { font-size: 12.5px; color: #64748b; margin-top: 2px; }
+    .card-kicker {
+      font-size: 10.5px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.1em; color: var(--cyan); margin-bottom: 3px;
+    }
+    .card-title { font-size: 16px; font-weight: 600; letter-spacing: -0.015em; color: var(--text); }
+    .card-sub { font-size: 12.5px; color: var(--text-dim); margin-top: 3px; line-height: 1.45; }
+
+    /* Glowing Pairing Token Stage */
     .token-box {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 14px;
       flex-wrap: wrap;
-      padding: 14px 16px;
-      border-radius: 11px;
-      background: #f0f9ff;
-      border: 1.5px solid #bae6fd;
+      padding: 16px 18px;
+      border-radius: 14px;
+      background: radial-gradient(circle at 0% 50%, rgba(56, 189, 248, 0.11), transparent 65%), #070a10;
+      border: 1px solid rgba(56, 189, 248, 0.28);
     }
     .token-val {
-      font-family: Consolas, Menlo, monospace;
-      font-size: 22px;
-      font-weight: 800;
-      color: #0369a1;
-      letter-spacing: 1.2px;
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 21px;
+      font-weight: 600;
+      color: var(--cyan);
+      letter-spacing: 0.08em;
       user-select: all;
     }
+
     .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
     .btn {
-      height: 38px;
-      padding: 0 15px;
-      border: none;
-      border-radius: 8px;
-      background: #0284c7;
-      color: #ffffff;
-      font-size: 13px;
-      font-weight: 700;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      text-decoration: none;
+      height: 38px; padding: 0 15px; border-radius: 10px; border: none;
+      background: var(--text); color: #05070b;
+      font-family: inherit; font-size: 13px; font-weight: 600;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      text-decoration: none; transition: opacity 0.15s ease, transform 0.1s ease;
     }
-    .btn:hover { filter: brightness(1.06); }
+    .btn:active { transform: scale(0.97); }
+    .btn.cyan {
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.36);
+      color: var(--cyan);
+    }
     .btn-sec {
-      height: 36px;
-      padding: 0 12px;
-      border: 1px solid #cbd5e1;
-      border-radius: 8px;
-      background: #ffffff;
-      color: #334155;
-      font-size: 12.5px;
-      font-weight: 600;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      text-decoration: none;
+      height: 36px; padding: 0 12px; border-radius: 9px;
+      border: 1px solid var(--hairline-strong);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text); font-family: inherit; font-size: 12.5px; font-weight: 500;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      text-decoration: none; transition: background 0.15s ease;
     }
-    .btn-sec:hover { background: #f8fafc; }
-    .btn-danger { color: #dc2626; border-color: #fecaca; }
-    .btn-danger:hover { background: #fef2f2; }
+    .btn-sec:hover { background: rgba(255, 255, 255, 0.09); }
+    .btn-danger {
+      color: #fda4af;
+      border-color: rgba(244, 63, 94, 0.34);
+      background: rgba(244, 63, 94, 0.08);
+    }
+    .btn-danger:hover { background: rgba(244, 63, 94, 0.18); color: #ffe4e6; }
+
+    /* Studio Speaker Tiles Grid */
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-      gap: 12px;
-      margin-bottom: 16px;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 10px;
     }
+
     .spk-card {
-      border: 1px solid #e2e8f0;
-      border-radius: 11px;
-      padding: 13px;
-      background: #f8fafc;
-    }
-    .spk-name { font-size: 14px; font-weight: 700; color: #0f172a; }
-    .spk-type { font-size: 11.5px; color: #0284c7; font-weight: 600; margin-top: 2px; }
-    .spk-target {
-      font-family: Consolas, Menlo, monospace;
-      font-size: 11px;
-      color: #64748b;
-      margin-top: 4px;
-      word-break: break-all;
-    }
-    .spk-actions {
+      background: var(--surface);
+      border: 1px solid var(--hairline);
+      border-radius: 14px;
+      padding: 14px;
       display: flex;
-      gap: 6px;
-      margin-top: 10px;
-      padding-top: 8px;
-      border-top: 1px solid #e2e8f0;
+      flex-direction: column;
+      gap: 10px;
+      transition: border-color 0.2s ease;
+    }
+    .spk-card.playing {
+      border-color: rgba(244, 63, 94, 0.45);
+      background: rgba(244, 63, 94, 0.06);
+    }
+
+    .spk-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .spk-left { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    .spk-icon {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.26);
+      color: var(--cyan);
+      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .spk-name { font-size: 14px; font-weight: 600; color: var(--text); }
+    .spk-type { font-size: 11.5px; color: var(--text-dim); margin-top: 2px; }
+    .spk-target {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px; color: var(--text-faint);
+      background: #070a10; border: 1px solid var(--hairline);
+      border-radius: 8px; padding: 6px 9px; word-break: break-all;
+    }
+
+    .tag-pill {
+      display: inline-flex; align-items: center;
+      padding: 3px 9px; border-radius: 999px;
+      font-size: 10.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
+      background: rgba(56, 189, 248, 0.12); color: var(--cyan);
+      border: 1px solid rgba(56, 189, 248, 0.28); flex-shrink: 0;
+    }
+    .tag-pill.live {
+      background: rgba(244, 63, 94, 0.18); color: #fecdd3;
+      border-color: rgba(244, 63, 94, 0.42);
+    }
+
+    .spk-actions {
+      display: flex; gap: 7px; padding-top: 8px;
+      border-top: 1px solid var(--hairline);
+    }
+    .spk-actions .btn-sec { flex: 1; height: 32px; font-size: 12px; padding: 0 8px; }
+
+    /* Form Controls */
+    .form-divider {
+      border-top: 1px solid var(--hairline);
+      padding-top: 16px;
+      display: flex; flex-direction: column; gap: 14px;
     }
     .form-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 12px;
-      padding-top: 14px;
-      border-top: 1px solid #e2e8f0;
     }
     .full { grid-column: 1 / -1; }
+
     label {
-      display: block;
-      font-size: 12px;
-      font-weight: 700;
-      color: #334155;
-      margin-bottom: 5px;
+      display: block; font-size: 11px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.08em; color: var(--text-dim); margin-bottom: 6px;
     }
     input, select {
-      width: 100%;
-      height: 40px;
-      border: 1px solid #cbd5e1;
-      border-radius: 8px;
-      padding: 0 11px;
-      font-size: 13.5px;
-      color: #0f172a;
-      background: #ffffff;
+      width: 100%; height: 42px; padding: 0 12px; border-radius: 10px;
+      border: 1px solid var(--hairline-strong);
+      background: #06080d; color: var(--text);
+      font-family: inherit; font-size: 13.5px;
     }
+    input:focus, select:focus {
+      outline: none; border-color: var(--cyan);
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+    }
+
     .empty {
-      padding: 20px;
-      text-align: center;
-      border: 1px dashed #cbd5e1;
-      border-radius: 10px;
-      color: #64748b;
-      font-size: 13px;
-      margin-bottom: 16px;
+      padding: 24px 18px; text-align: center;
+      border: 1px dashed var(--hairline-strong);
+      border-radius: 13px; color: var(--text-dim); font-size: 13px; line-height: 1.5;
     }
-    .live-banner {
-      padding: 12px 16px;
-      border-radius: 10px;
-      background: #fef2f2;
-      border: 1px solid #fecaca;
-      color: #991b1b;
-      font-size: 13px;
-      font-weight: 700;
-      display: none;
+
+    /* Settings Drawer (Site Name & System Info) */
+    .settings-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 4, 8, 0.72);
+      backdrop-filter: blur(6px); z-index: 80;
+      opacity: 0; pointer-events: none; transition: opacity 0.2s ease;
     }
+    .settings-backdrop.open { opacity: 1; pointer-events: auto; }
+    .settings-drawer {
+      position: fixed; top: 0; right: 0; bottom: 0;
+      width: min(380px, 100vw); background: #0a0e16;
+      border-left: 1px solid var(--hairline-strong); z-index: 90;
+      display: flex; flex-direction: column;
+      transform: translateX(100%);
+      transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+      box-shadow: -20px 0 60px rgba(0, 0, 0, 0.75);
+    }
+    .settings-drawer.open { transform: translateX(0); }
+    .drawer-head {
+      padding: 18px 20px; border-bottom: 1px solid var(--hairline);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .drawer-title { font-size: 15.5px; font-weight: 600; }
+    .drawer-sub { font-size: 12px; color: var(--text-dim); margin-top: 2px; }
+    .drawer-body {
+      padding: 20px; flex: 1; overflow-y: auto;
+      display: flex; flex-direction: column; gap: 18px;
+    }
+    .sys-info-box {
+      padding: 13px; border-radius: 12px;
+      background: #06080d; border: 1px solid var(--hairline);
+      font-family: "JetBrains Mono", monospace; font-size: 12px;
+      color: var(--text-dim); line-height: 1.7;
+    }
+
     .toast {
-      position: fixed;
-      bottom: 18px;
-      left: 50%;
-      transform: translateX(-50%);
-      background: #0f172a;
-      color: #ffffff;
-      padding: 9px 16px;
-      border-radius: 9px;
-      font-size: 13px;
-      font-weight: 600;
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 0.2s ease;
+      position: fixed; bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+      left: 50%; transform: translateX(-50%);
+      background: #161d2c; color: var(--text);
+      border: 1px solid var(--hairline-strong);
+      padding: 10px 18px; border-radius: 999px;
+      font-size: 12.5px; font-weight: 500;
+      opacity: 0; pointer-events: none; transition: opacity 0.2s ease; z-index: 200;
     }
     .toast.show { opacity: 1; }
-    @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
+
+    @media (max-width: 640px) {
+      .topbar { height: 58px; padding: 0 14px; }
+      .brand-site { max-width: 175px; }
+      .form-grid { grid-template-columns: 1fr; }
+      .token-val { font-size: 18px; }
+      input, select { font-size: 16px; }
+      .settings-drawer { width: 100%; border-left: none; }
+    }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="topbar">
-      <div>
-        <div class="brand">Lumi Live PA - Lumi Home Center Receiver</div>
-        <div id="topSub" class="sub">Zero-latency WebRTC speaker receiver & PA bridge</div>
-      </div>
-      <span id="connBadge" class="pill pill-muted">CONNECTING...</span>
-    </div>
-
-    <div id="liveBanner" class="live-banner"></div>
-
-    <!-- 1. Unique Pairing Token -->
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <div class="card-title">Unique Pairing Token</div>
-          <div class="card-sub">Paste this token into your Lumi Live PA Send Page to automatically load and target your speakers below.</div>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"></path>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+            <line x1="12" y1="19" x2="12" y2="22"></line>
+          </svg>
         </div>
-        <div style="display:flex; gap:8px; align-items:center;">
-          <input id="siteNameInput" style="width:200px; height:36px; font-size:12.5px;" placeholder="Site Name">
-          <button type="button" class="btn-sec" onclick="saveSiteName()">Save Name</button>
+        <div class="brand-meta">
+          <div class="brand-name">Lumi Live PA</div>
+          <div id="topSub" class="brand-site">Lumi Home Center Receiver</div>
         </div>
       </div>
 
-      <div class="token-box">
-        <div id="tokenVal" class="token-val">Loading...</div>
-        <div class="btn-row">
-          <button type="button" class="btn" onclick="copyToken()">Copy Token</button>
-          <a id="openSendLink" href="https://sip.lumiphone.in/lumi-pa" target="_blank" rel="noopener" class="btn-sec" style="height:38px;">Open Send Page (/lumi-pa)</a>
-          <button type="button" class="btn-sec btn-danger" style="height:38px;" onclick="regenerateToken()">Regenerate</button>
-        </div>
+      <div class="top-right">
+        <span id="connBadge" class="conn-pill">
+          <span class="conn-dot"></span>
+          <span id="connBadgeText">Connecting</span>
+        </span>
+        <button type="button" class="icon-btn" onclick="openAddonSettings()" aria-label="Settings" title="Settings">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
       </div>
-    </div>
+    </header>
 
-    <!-- 2. Configured Speakers -->
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <div class="card-title">Configured Speakers</div>
-          <div class="card-sub">All speakers added here are automatically synced to the Lumi Live PA send page under your token.</div>
-        </div>
-        <button type="button" class="btn-sec" onclick="discoverDevices()">Refresh Audio &amp; Lumi Home Center Speakers</button>
-      </div>
+    <main class="wrap">
+      <div id="liveBanner" class="live-banner"></div>
 
-      <div id="speakersList"></div>
+      <!-- 1. Unique Pairing Token -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-kicker">Pairing Access</div>
+            <div class="card-title">Unique Pairing Token</div>
+            <div class="card-sub">Enter this token on the Lumi Live PA send console to load and target your speakers.</div>
+          </div>
+        </div>
 
-      <div class="form-grid">
-        <div>
-          <label for="spkName">Speaker / Room Name</label>
-          <input id="spkName" placeholder="e.g. Lobby Art Speaker">
+        <div class="token-box">
+          <div id="tokenVal" class="token-val">Loading...</div>
+          <div class="btn-row">
+            <button type="button" class="btn" onclick="copyToken()">Copy Token</button>
+            <a id="openSendLink" href="https://sip.lumiphone.in/lumi-pa" target="_blank" rel="noopener" class="btn cyan">Open Console</a>
+            <button type="button" class="btn-sec btn-danger" style="height:38px;" onclick="regenerateToken()">Regenerate</button>
+          </div>
         </div>
-        <div>
-          <label for="spkType">Output Mode</label>
-          <select id="spkType" onchange="onTypeChanged()">
-            <option value="audio_sink">Local Audio / Bluetooth / AUX (Zero-Latency)</option>
-            <option value="ha_media_player">Lumi Home Center Speaker (Local LAN MP3)</option>
-          </select>
+      </section>
+
+      <!-- 2. Configured Speakers -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-kicker">Audio Outputs</div>
+            <div class="card-title">Configured Speakers</div>
+            <div class="card-sub">Speakers added below sync automatically to the Lumi Live PA send console.</div>
+          </div>
+          <button type="button" class="btn-sec" onclick="discoverDevices()">Refresh Speakers</button>
         </div>
-        <div class="full">
-          <label id="targetPickerLabel" for="spkTargetSelect">Select Audio Output Device</label>
-          <select id="spkTargetSelect" onchange="onTargetPicked()"></select>
+
+        <div id="speakersList"></div>
+
+        <div class="form-divider">
+          <div class="card-title" style="font-size:14.5px;">Add or Edit Speaker</div>
+          <div class="form-grid">
+            <div>
+              <label for="spkName">Speaker / Room Name</label>
+              <input id="spkName" placeholder="e.g. Lobby Art Speaker">
+            </div>
+            <div>
+              <label for="spkType">Output Mode</label>
+              <select id="spkType" onchange="onTypeChanged()">
+                <option value="audio_sink">Local Audio / Bluetooth / AUX (Zero-Latency)</option>
+                <option value="ha_media_player">Lumi Home Center Speaker (Local LAN MP3)</option>
+              </select>
+            </div>
+            <div class="full">
+              <label id="targetPickerLabel" for="spkTargetSelect">Select Audio Output Device</label>
+              <select id="spkTargetSelect" onchange="onTargetPicked()"></select>
+            </div>
+            <div>
+              <label for="spkTargetInput">Target Device / Entity ID</label>
+              <input id="spkTargetInput" placeholder="default or media_player.art_speaker">
+            </div>
+            <div>
+              <label for="spkVolume">Volume Override (Optional)</label>
+              <select id="spkVolume">
+                <option value="">Keep Current Volume</option>
+                <option value="0.5">50%</option>
+                <option value="0.7">70%</option>
+                <option value="0.85">85%</option>
+                <option value="1.0">100%</option>
+              </select>
+            </div>
+            <div class="full btn-row">
+              <button type="button" id="btnSaveSpk" class="btn" onclick="saveSpeaker()">Add Speaker</button>
+              <button type="button" id="btnCancelSpk" class="btn-sec" style="display:none; height:38px;" onclick="cancelEdit()">Cancel Edit</button>
+            </div>
+          </div>
         </div>
-        <div>
-          <label for="spkTargetInput">Target Device / Entity ID</label>
-          <input id="spkTargetInput" placeholder="default or media_player.art_speaker">
-        </div>
-        <div>
-          <label for="spkVolume">Volume Override (Optional)</label>
-          <select id="spkVolume">
-            <option value="">Keep Current Volume</option>
-            <option value="0.5">50%</option>
-            <option value="0.7">70%</option>
-            <option value="0.85">85%</option>
-            <option value="1.0">100%</option>
-          </select>
-        </div>
-        <div class="full btn-row">
-          <button type="button" id="btnSaveSpk" class="btn" onclick="saveSpeaker()">Add Speaker</button>
-          <button type="button" id="btnCancelSpk" class="btn-sec" style="display:none; height:38px;" onclick="cancelEdit()">Cancel Edit</button>
-        </div>
-      </div>
-    </div>
+      </section>
+    </main>
   </div>
+
+  <!-- SITE SETTINGS SLIDE-OVER -->
+  <div id="addonBackdrop" class="settings-backdrop" onclick="closeAddonSettings()"></div>
+  <aside id="addonDrawer" class="settings-drawer" aria-label="Add-on Settings">
+    <div class="drawer-head">
+      <div>
+        <div class="drawer-title">Site Settings</div>
+        <div class="drawer-sub">Display name and receiver network status</div>
+      </div>
+      <button type="button" class="icon-btn" onclick="closeAddonSettings()" aria-label="Close">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+    <div class="drawer-body">
+      <div>
+        <label for="siteNameInput">Site Display Name</label>
+        <input id="siteNameInput" placeholder="Lumi Home Center Live PA">
+      </div>
+      <button type="button" class="btn" style="width:100%; height:44px;" onclick="saveSiteName()">Save Site Name</button>
+      <div>
+        <label>Receiver Details</label>
+        <div id="sysInfoBox" class="sys-info-box">Loading...</div>
+      </div>
+    </div>
+  </aside>
 
   <div id="toast" class="toast"></div>
 
@@ -305,10 +511,7 @@
 
       function esc(s) {
         return String(s == null ? '' : s)
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;');
+          .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
       }
 
       let tt = null;
@@ -319,6 +522,16 @@
         clearTimeout(tt);
         tt = setTimeout(() => el.classList.remove('show'), 2800);
       }
+
+      window.openAddonSettings = function () {
+        document.getElementById('addonBackdrop').classList.add('open');
+        document.getElementById('addonDrawer').classList.add('open');
+      };
+      window.closeAddonSettings = function () {
+        document.getElementById('addonBackdrop').classList.remove('open');
+        document.getElementById('addonDrawer').classList.remove('open');
+      };
+      document.addEventListener('keydown', e => { if (e.key === 'Escape') window.closeAddonSettings(); });
 
       async function api(path, opts) {
         const res = await fetch('./' + path.replace(/^\/+/, ''), opts);
@@ -332,10 +545,13 @@
           state.status = data;
 
           const badge = document.getElementById('connBadge');
-          badge.textContent = data.connected ? 'CONNECTED TO SERVER' : 'RECONNECTING...';
-          badge.className = 'pill ' + (data.connected ? 'pill-ok' : 'pill-muted');
+          const badgeText = document.getElementById('connBadgeText');
+          badge.className = 'conn-pill ' + (data.connected ? 'online' : '');
+          badgeText.textContent = data.connected ? 'Online' : 'Offline';
 
-          document.getElementById('topSub').textContent = `Server: ${data.serverUrl} | LAN IP: ${data.lanIp}:${data.lanPort} | v${data.version}`;
+          document.getElementById('topSub').textContent = data.siteName || 'Lumi Home Center Live PA';
+          document.getElementById('sysInfoBox').innerHTML =
+            `Server : ${esc(data.serverUrl)}<br>LAN IP : ${esc(data.lanIp)}:${esc(data.lanPort)}<br>Version: v${esc(data.version)}`;
           document.getElementById('tokenVal').textContent = data.token;
           document.getElementById('openSendLink').href = data.sendPortalUrl;
 
@@ -344,8 +560,8 @@
 
           const lb = document.getElementById('liveBanner');
           if (data.activeBroadcast) {
-            lb.style.display = 'block';
-            lb.textContent = `LIVE BROADCAST IN PROGRESS from ${data.activeBroadcast.broadcasterName} -> ${data.activeBroadcast.targets.join(', ')} (${data.activeBroadcast.durationSec}s)`;
+            lb.style.display = 'flex';
+            lb.textContent = `ON AIR: ${data.activeBroadcast.broadcasterName} -> ${data.activeBroadcast.targets.join(', ')} (${data.activeBroadcast.durationSec}s)`;
           } else {
             lb.style.display = 'none';
           }
@@ -360,21 +576,26 @@
           host.innerHTML = '<div class="empty">No speakers configured yet. Add a Local Audio / Bluetooth sink (zero-latency) or a Lumi Home Center speaker below.</div>';
           return;
         }
+        const spkSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="3"></rect><circle cx="12" cy="14" r="4"></circle><line x1="12" y1="6" x2="12.01" y2="6"></line></svg>';
         host.innerHTML = '<div class="grid">' + list.map(s => {
-          const typeText = s.type === 'audio_sink' ? 'Local Audio / Bluetooth (Zero-Latency)' : 'Lumi Home Center Speaker (Local LAN)';
-          const volText = typeof s.volume === 'number' ? `Vol: ${Math.round(s.volume * 100)}%` : 'Current Vol';
+          const typeText = s.type === 'audio_sink' ? 'Local Audio / Zero-Latency' : 'Lumi Home Center Speaker';
+          const volText = typeof s.volume === 'number' ? `${Math.round(s.volume * 100)}%` : 'Auto Vol';
+          const isPlaying = s.status === 'playing';
           return `
-            <div class="spk-card">
-              <div style="display:flex; justify-content:space-between; gap:8px; align-items:flex-start;">
-                <div>
-                  <div class="spk-name">${esc(s.name)}</div>
-                  <div class="spk-type">${esc(typeText)}</div>
+            <div class="spk-card ${isPlaying ? 'playing' : ''}">
+              <div class="spk-top">
+                <div class="spk-left">
+                  <div class="spk-icon">${spkSvg}</div>
+                  <div>
+                    <div class="spk-name">${esc(s.name)}</div>
+                    <div class="spk-type">${esc(typeText)}</div>
+                  </div>
                 </div>
-                <span class="pill ${s.status === 'playing' ? 'pill-live' : 'pill-blue'}">${s.status === 'playing' ? 'LIVE' : esc(volText)}</span>
+                <span class="tag-pill ${isPlaying ? 'live' : ''}">${isPlaying ? 'LIVE' : esc(volText)}</span>
               </div>
               <div class="spk-target">${esc(s.target)}</div>
               <div class="spk-actions">
-                <button type="button" class="btn-sec" onclick="testSpeaker('${esc(s.id)}')">Test Chime</button>
+                <button type="button" class="btn-sec" onclick="testSpeaker('${esc(s.id)}')">Test</button>
                 <button type="button" class="btn-sec" onclick="editSpeaker('${esc(s.id)}')">Edit</button>
                 <button type="button" class="btn-sec btn-danger" onclick="deleteSpeaker('${esc(s.id)}')">Remove</button>
               </div>
@@ -429,9 +650,7 @@
         }
       }
 
-      window.onTypeChanged = function () {
-        populateTargetSelect();
-      };
+      window.onTypeChanged = function () { populateTargetSelect(); };
 
       window.onTargetPicked = function () {
         const sel = document.getElementById('spkTargetSelect');
@@ -509,7 +728,7 @@
         if (!state.status || !state.status.token) return;
         const tok = state.status.token;
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(tok).then(() => toast('Pairing token copied: ' + tok));
+          navigator.clipboard.writeText(tok).then(() => toast('Pairing token copied'));
         } else {
           toast(tok);
         }
@@ -534,6 +753,7 @@
         });
         if (data.success) {
           toast('Site name updated');
+          closeAddonSettings();
           loadStatus();
         }
       };
