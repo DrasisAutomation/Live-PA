@@ -1,6 +1,6 @@
 name: "Lumi Live PA"
 description: "Zero-latency WebRTC live speaker receiver & Public Address bridge with unique pairing token"
-version: "1.0.6"
+version: "1.0.7"
 slug: "lumi_live_pa"
 url: "https://github.com/DrasisAutomation/Live-PA"
 init: false
@@ -19,7 +19,7 @@ homeassistant_api: true
 hassio_api: true
 options:
   server_url: "https://sip.lumiphone.in"
-  site_name: "Home Assistant Live PA"
+  site_name: "Lumi Home Center Live PA"
 schema:
   server_url: url
   site_name: str

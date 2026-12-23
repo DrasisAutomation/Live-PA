@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Lumi Live PA - Home Assistant Add-on</title>
+  <title>Lumi Live PA - Lumi Home Center Add-on</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -211,7 +211,7 @@
   <div class="wrap">
     <div class="topbar">
       <div>
-        <div class="brand">Lumi Live PA - Home Assistant Receiver</div>
+        <div class="brand">Lumi Live PA - Lumi Home Center Receiver</div>
         <div id="topSub" class="sub">Zero-latency WebRTC speaker receiver & PA bridge</div>
       </div>
       <span id="connBadge" class="pill pill-muted">CONNECTING...</span>
@@ -249,7 +249,7 @@
           <div class="card-title">Configured Speakers</div>
           <div class="card-sub">All speakers added here are automatically synced to the Lumi Live PA send page under your token.</div>
         </div>
-        <button type="button" class="btn-sec" onclick="discoverDevices()">Refresh Audio & HA Speakers</button>
+        <button type="button" class="btn-sec" onclick="discoverDevices()">Refresh Audio &amp; Lumi Home Center Speakers</button>
       </div>
 
       <div id="speakersList"></div>
@@ -263,7 +263,7 @@
           <label for="spkType">Output Mode</label>
           <select id="spkType" onchange="onTypeChanged()">
             <option value="audio_sink">Local Audio / Bluetooth / AUX (Zero-Latency)</option>
-            <option value="ha_media_player">Home Assistant media_player (Local LAN MP3)</option>
+            <option value="ha_media_player">Lumi Home Center Speaker (Local LAN MP3)</option>
           </select>
         </div>
         <div class="full">
@@ -357,11 +357,11 @@
       function renderSpeakers(list) {
         const host = document.getElementById('speakersList');
         if (!list.length) {
-          host.innerHTML = '<div class="empty">No speakers configured yet. Add a Local Audio / Bluetooth sink (zero-latency) or a Home Assistant media_player below.</div>';
+          host.innerHTML = '<div class="empty">No speakers configured yet. Add a Local Audio / Bluetooth sink (zero-latency) or a Lumi Home Center speaker below.</div>';
           return;
         }
         host.innerHTML = '<div class="grid">' + list.map(s => {
-          const typeText = s.type === 'audio_sink' ? 'Local Audio / Bluetooth (Zero-Latency)' : 'HA Media Player (Local LAN)';
+          const typeText = s.type === 'audio_sink' ? 'Local Audio / Bluetooth (Zero-Latency)' : 'Lumi Home Center Speaker (Local LAN)';
           const volText = typeof s.volume === 'number' ? `Vol: ${Math.round(s.volume * 100)}%` : 'Current Vol';
           return `
             <div class="spk-card">
@@ -390,7 +390,7 @@
             state.audioSinks = data.audioSinks || [];
             state.mediaPlayers = data.mediaPlayers || [];
             populateTargetSelect();
-            if (!silent) toast(`Discovered ${state.audioSinks.length} audio output(s) and ${state.mediaPlayers.length} HA media_player(s)`);
+            if (!silent) toast(`Discovered ${state.audioSinks.length} audio output(s) and ${state.mediaPlayers.length} Lumi Home Center speaker(s)`);
           }
         } catch (e) {
           if (!silent) toast('Failed to discover devices');
@@ -406,10 +406,10 @@
           sel.innerHTML = '<option value="">-- Pick an audio output --</option>' +
             state.audioSinks.map(s => `<option value="${esc(s.name)}" data-label="${esc(s.description)}">${esc(s.description)} (${esc(s.name)})</option>`).join('');
         } else {
-          lbl.textContent = 'Select Home Assistant media_player Entity';
+          lbl.textContent = 'Select Lumi Home Center Speaker';
           const online = state.mediaPlayers.filter(m => m.isAvailable);
           const offline = state.mediaPlayers.filter(m => !m.isAvailable);
-          let html = '<option value="">-- Pick a Home Assistant speaker --</option>';
+          let html = '<option value="">-- Pick a Lumi Home Center speaker --</option>';
           if (online.length) {
             html += '<optgroup label="Online Speakers (Recommended: Direct)">';
             html += online.map(m => {

@@ -24,7 +24,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("lumi_live_pa")
 
-ADDON_VERSION = "1.0.6"
+ADDON_VERSION = "1.0.7"
 INGRESS_PORT = 8765
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -50,7 +50,7 @@ def generate_unique_token() -> str:
 def load_options() -> Dict[str, Any]:
     defaults = {
         "server_url": os.environ.get("LUMI_SERVER_URL", "https://sip.lumiphone.in"),
-        "site_name": os.environ.get("LUMI_SITE_NAME", "Home Assistant Live PA"),
+        "site_name": os.environ.get("LUMI_SITE_NAME", "Lumi Home Center Live PA"),
         "lan_port": INGRESS_PORT,
     }
     if OPTIONS_FILE.exists():
@@ -147,7 +147,7 @@ def detect_lan_ip_fallback() -> str:
 
 def list_pulse_sinks() -> List[Dict[str, str]]:
     sinks: List[Dict[str, str]] = [
-        {"name": "default", "description": "Default Home Assistant Audio Output (AUX / USB / Bluetooth)"}
+        {"name": "default", "description": "Default Lumi Home Center Audio Output (AUX / USB / Bluetooth)"}
     ]
     try:
         proc = subprocess.run(
@@ -387,7 +387,11 @@ class LumiLivePaAddon:
                 data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
                 self.token = str(data.get("token") or "").strip().upper()
                 if data.get("site_name"):
-                    self.site_name = str(data["site_name"]).strip()
+                    loaded_name = str(data["site_name"]).strip()
+                    if loaded_name.lower() == "home assistant live pa":
+                        loaded_name = "Lumi Home Center Live PA"
+                        changed = True
+                    self.site_name = loaded_name
                 if isinstance(data.get("speakers"), list):
                     self.speakers = data["speakers"]
             except Exception as exc:
@@ -439,7 +443,7 @@ class LumiLivePaAddon:
                             addrs = iface["ipv4"].get("address") or []
                             if addrs:
                                 self.lan_ip = str(addrs[0]).split("/")[0]
-                                log.info("Detected Home Assistant LAN IP via Supervisor: %s", self.lan_ip)
+                                log.info("Detected Lumi Home Center LAN IP via Supervisor: %s", self.lan_ip)
                                 return
         except Exception as exc:
             log.debug("Supervisor network/info fallback: %s", exc)
@@ -559,7 +563,7 @@ class LumiLivePaAddon:
         elif stype == "ha_media_player" and target:
             st = await self.get_ha_entity_state(target)
             if st in ("unavailable", "unknown"):
-                raise RuntimeError(f"{target} is currently '{st}' in Home Assistant (speaker is offline)")
+                raise RuntimeError(f"{target} is currently '{st}' in Lumi Home Center (speaker is offline)")
             chime_url = f"http://{self.lan_ip}:{self.lan_port}/lan-chime.mp3?t={int(time.time() * 1000)}"
             vols = {target: speaker["volume"]} if isinstance(speaker.get("volume"), (int, float)) else {}
             await self.ha_play_media([target], chime_url, vols)
@@ -849,7 +853,7 @@ class LumiLivePaAddon:
         if stype == "audio_sink" and not target:
             target = "default"
         if stype == "ha_media_player" and not target.startswith("media_player."):
-            return web.json_response({"success": False, "error": "HA entity must start with media_player."}, status=400)
+            return web.json_response({"success": False, "error": "Speaker entity must start with media_player."}, status=400)
 
         vol = None
         if raw_vol is not None and raw_vol != "":
