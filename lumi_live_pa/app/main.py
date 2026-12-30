@@ -25,7 +25,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("lumi_live_pa")
 
-ADDON_VERSION = "1.1.0"
+ADDON_VERSION = "1.1.1"
 INGRESS_PORT = 8765
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -87,18 +87,21 @@ def build_chime_pcm_stereo(sample_rate: int = SAMPLE_RATE) -> bytes:
 
 
 def encode_pcm_stereo_to_mp3(pcm: bytes, sample_rate: int = SAMPLE_RATE, streaming: bool = False) -> bytes:
+    # Always disable Xing & ID3v2 headers on piped MP3 so LinkPlay / Smart Stream / WiiM speakers
+    # never misread a non-seekable frames=0 Xing header as an empty 0-second file.
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-probesize", "32", "-analyzeduration", "0",
         "-f", "s16le", "-ar", str(sample_rate), "-ac", "2", "-i", "pipe:0",
         "-c:a", "libmp3lame", "-b:a", "320k", "-reservoir", "0", "-ar", "44100", "-ac", "2",
+        "-write_xing", "0", "-id3v2_version", "0",
+        "-f", "mp3", "pipe:1",
     ]
-    if streaming:
-        cmd.extend(["-write_xing", "0", "-id3v2_version", "0"])
-    cmd.extend(["-f", "mp3", "pipe:1"])
     proc = subprocess.run(cmd, input=pcm, capture_output=True, timeout=10)
     if proc.returncode == 0 and proc.stdout:
-        return proc.stdout
+        data = proc.stdout
+        idx = find_mp3_frame_sync(data)
+        return data[idx:] if idx > 0 else data
     raise RuntimeError(f"ffmpeg chime encode failed: {proc.stderr.decode(errors='ignore')}")
 
 
@@ -118,10 +121,13 @@ async def decode_audio_bytes_to_pcm(raw_bytes: bytes, sample_rate: int = SAMPLE_
 
 
 async def encode_pcm_to_mp3_async(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
+    # Pure 320kbps CBR MPEG-1 Layer III starting at frame sync (no Xing/ID3v2) for 100% LinkPlay / WiiM / Sonos / Cast compatibility
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-probesize", "32", "-analyzeduration", "0",
         "-f", "s16le", "-ar", str(sample_rate), "-ac", "2", "-i", "pipe:0",
-        "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+        "-c:a", "libmp3lame", "-b:a", "320k", "-reservoir", "0", "-ar", "44100", "-ac", "2",
+        "-write_xing", "0", "-id3v2_version", "0",
         "-f", "mp3", "pipe:1",
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
@@ -129,8 +135,17 @@ async def encode_pcm_to_mp3_async(pcm: bytes, sample_rate: int = SAMPLE_RATE) ->
     )
     out, err = await asyncio.wait_for(proc.communicate(pcm), timeout=25)
     if proc.returncode == 0 and out:
-        return out
+        idx = find_mp3_frame_sync(out)
+        return out[idx:] if idx > 0 else out
     raise RuntimeError(f"ffmpeg mp3 encode failed: {err.decode(errors='ignore').strip()[:200]}")
+
+
+def find_mp3_frame_sync(data: bytes) -> int:
+    # MPEG-1 Layer III 44.1kHz stereo frame sync header starts with 0xFF 0xFB or 0xFF 0xFA
+    for i in range(len(data) - 1):
+        if data[i] == 0xFF and (data[i + 1] & 0xE0) == 0xE0:
+            return i
+    return -1
 
 
 # Rich 1.05s ding-dong chime
@@ -138,7 +153,7 @@ CHIME_PCM = build_chime_pcm_stereo()
 # Extra 0.35s trailing silence so PulseAudio pacat drains completely before EOF
 CHIME_PCM_PACAT = CHIME_PCM + (b"\x00" * (SAMPLE_RATE * 4 * 35 // 100))
 # Standalone /lan-chime.mp3 (~3.0s total: 0.80s wake-up lead-in + 1.05s chime + 1.15s tail)
-# Ensures Wi-Fi speakers (WiiM/Sonos/Cast/DLNA) fill HTTP buffer & wake amp before chime plays
+# Ensures Wi-Fi speakers (WiiM/Sonos/Cast/DLNA/LinkPlay) fill HTTP buffer & wake amp before chime plays
 CHIME_MP3 = encode_pcm_stereo_to_mp3(
     (b"\x00" * (SAMPLE_RATE * 4 * 8 // 10)) + CHIME_PCM + (b"\x00" * (SAMPLE_RATE * 4 * 115 // 100)),
     streaming=False,
@@ -149,14 +164,6 @@ CHIME_STREAM_MP3 = encode_pcm_stereo_to_mp3(
     streaming=True,
 )
 PREROLL_MP3 = encode_pcm_stereo_to_mp3(b"\x00" * (SAMPLE_RATE * 4 // 20), streaming=True)
-
-
-def find_mp3_frame_sync(data: bytes) -> int:
-    # MPEG-1 Layer III 44.1kHz stereo frame sync header starts with 0xFF 0xFB or 0xFF 0xFA
-    for i in range(len(data) - 1):
-        if data[i] == 0xFF and (data[i + 1] & 0xE0) == 0xE0:
-            return i
-    return -1
 
 
 def get_pulse_env() -> Dict[str, str]:
@@ -547,25 +554,27 @@ class LumiLivePaAddon:
             except Exception:
                 pass
 
-        # Trigger play_media immediately in parallel with volume_set (eliminates sequential pre-flight delay)
+        # Trigger play_media independently per speaker in parallel so one speaker never blocks or fails another
+        async def _play_one(eid: str):
+            try:
+                async with self.http_session.post(
+                    f"{SUPERVISOR_URL}/core/api/services/media_player/play_media",
+                    headers=headers,
+                    json={
+                        "entity_id": eid,
+                        "media_content_id": media_url,
+                        "media_content_type": "music",
+                    },
+                    timeout=15,
+                ) as resp:
+                    txt = (await resp.text())[:200]
+                    log.info("Triggered play_media (%s -> %s) -> HTTP %s %s", eid, media_url, resp.status, txt if resp.status >= 400 else "")
+            except Exception as exc:
+                log.warning("play_media note (%s): %s", eid, exc)
+
         vol_tasks = [asyncio.create_task(_set_vol(eid, vol)) for eid, vol in volumes.items()]
-        try:
-            async with self.http_session.post(
-                f"{SUPERVISOR_URL}/core/api/services/media_player/play_media",
-                headers=headers,
-                json={
-                    "entity_id": entity_ids,
-                    "media_content_id": media_url,
-                    "media_content_type": "music",
-                },
-                timeout=15,
-            ) as resp:
-                txt = (await resp.text())[:200]
-                log.info("Triggered HA play_media (%s -> %s) -> HTTP %s %s", ",".join(entity_ids), media_url, resp.status, txt if resp.status >= 400 else "")
-        except Exception as exc:
-            log.warning("HA play_media note: %s", exc)
-        if vol_tasks:
-            await asyncio.gather(*vol_tasks, return_exceptions=True)
+        play_tasks = [asyncio.create_task(_play_one(eid)) for eid in entity_ids]
+        await asyncio.gather(*(play_tasks + vol_tasks), return_exceptions=True)
 
     async def play_test_chime_for_speaker(self, speaker: Dict[str, Any]) -> str:
         stype = speaker.get("type", "audio_sink")
@@ -888,19 +897,19 @@ class LumiLivePaAddon:
                 for spk in sink_targets:
                     tasks.append(asyncio.create_task(_play_sink(spk)))
 
-            # 2. Wi-Fi / LAN media_player speakers (complete static MP3 with wake lead-in & clean tail)
+            # 2. Wi-Fi / LAN media_player speakers (pure 320k CBR MP3, zero Xing/ID3v2, generous wake lead-in & tail)
             if ha_targets:
-                lead_in = b"\x00" * (SAMPLE_RATE * 4 * 45 // 100)
-                tail_out = b"\x00" * (SAMPLE_RATE * 4 * 65 // 100)
+                lead_in = b"\x00" * (SAMPLE_RATE * 4 * 90 // 100)
+                tail_out = b"\x00" * (SAMPLE_RATE * 4 * 120 // 100)
                 full_pcm = lead_in + (CHIME_PCM if play_chime else b"") + voice_pcm + tail_out
                 mp3_bytes = await encode_pcm_to_mp3_async(full_pcm, SAMPLE_RATE)
 
                 self._prune_clips()
                 self.clips[clip_id] = {"data": mp3_bytes, "created": time.time()}
-                lan_clip_url = f"http://{self.lan_ip}:{self.lan_port}/lan-clip/{clip_id}.mp3"
+                lan_clip_url = f"http://{self.lan_ip}:{self.lan_port}/lan-clip/{clip_id}.mp3?t={int(time.time() * 1000)}"
                 entity_ids = [s["target"] for s in ha_targets if s.get("target")]
                 vols = {s["target"]: s["volume"] for s in ha_targets if s.get("target") and isinstance(s.get("volume"), (int, float))}
-                log.info("Dispatching recorded MP3 clip %s (%.1fs, %d bytes) -> %s", clip_id, voice_dur_sec, len(mp3_bytes), ",".join(entity_ids))
+                log.info("Dispatching recorded 320k CBR MP3 clip %s (%.1fs, %d bytes) -> %s", clip_id, voice_dur_sec, len(mp3_bytes), ",".join(entity_ids))
                 tasks.append(asyncio.create_task(self.ha_play_media(entity_ids, lan_clip_url, vols)))
 
             if tasks:

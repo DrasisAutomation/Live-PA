@@ -1,6 +1,6 @@
 name: "Lumi Live PA"
 description: "Live WebRTC & Record-and-Send Public Address speaker bridge for Lumi Home Center"
-version: "1.1.0"
+version: "1.1.1"
 slug: "lumi_live_pa"
 url: "https://github.com/DrasisAutomation/Live-PA"
 init: false
