@@ -8,6 +8,7 @@ import secrets
 import socket
 import struct
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -25,7 +26,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("lumi_live_pa")
 
-ADDON_VERSION = "1.1.1"
+ADDON_VERSION = "1.1.2"
 INGRESS_PORT = 8765
 DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -105,26 +106,79 @@ def encode_pcm_stereo_to_mp3(pcm: bytes, sample_rate: int = SAMPLE_RATE, streami
     raise RuntimeError(f"ffmpeg chime encode failed: {proc.stderr.decode(errors='ignore')}")
 
 
-async def decode_audio_bytes_to_pcm(raw_bytes: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
-    proc = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-i", "pipe:0",
-        "-f", "s16le", "-ar", str(sample_rate), "-ac", "2", "pipe:1",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    out, err = await asyncio.wait_for(proc.communicate(raw_bytes), timeout=25)
-    if proc.returncode == 0 and out:
-        return out
-    raise RuntimeError(f"ffmpeg decode failed: {err.decode(errors='ignore').strip()[:200]}")
+def compute_pcm_peak(pcm: bytes) -> int:
+    if not pcm or len(pcm) < 2:
+        return 0
+    peak = 0
+    # Sample every 16th int16 value for fast O(N/16) peak detection
+    for off in range(0, len(pcm) - 1, 32):
+        val = abs(struct.unpack_from("<h", pcm, off)[0])
+        if val > peak:
+            peak = val
+    return peak
+
+
+def _ext_from_mime(mime_type: str) -> str:
+    m = (mime_type or "").split(";")[0].strip().lower()
+    mapping = {
+        "audio/webm": ".webm",
+        "audio/ogg": ".ogg",
+        "audio/mp4": ".mp4",
+        "audio/m4a": ".m4a",
+        "audio/aac": ".aac",
+        "audio/mpeg": ".mp3",
+        "audio/wav": ".wav",
+        "audio/x-wav": ".wav",
+    }
+    return mapping.get(m, ".webm")
+
+
+async def decode_audio_bytes_to_pcm(raw_bytes: bytes, sample_rate: int = SAMPLE_RATE, mime_type: str = "audio/webm") -> bytes:
+    # Write to a real seekable temp file so WebM, MP4/M4A (iOS Safari moov-at-EOF), OGG, WAV all decode reliably.
+    ext = _ext_from_mime(mime_type)
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
+            tf.write(raw_bytes)
+            tmp_path = tf.name
+
+        # First pass: decode with broadcast speech normalization so quiet recordings are loud & clear
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-i", tmp_path,
+            "-af", "highpass=f=80,dynaudnorm=f=150:g=11:p=0.90:m=6.0",
+            "-f", "s16le", "-ar", str(sample_rate), "-ac", "2", "pipe:1",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=25)
+        if proc.returncode == 0 and out:
+            return out
+
+        # Fallback: plain decode without filter
+        proc2 = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-i", tmp_path,
+            "-f", "s16le", "-ar", str(sample_rate), "-ac", "2", "pipe:1",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out2, err2 = await asyncio.wait_for(proc2.communicate(), timeout=25)
+        if proc2.returncode == 0 and out2:
+            return out2
+        raise RuntimeError(f"ffmpeg decode failed: {(err2 or err).decode(errors='ignore').strip()[:200]}")
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except Exception:
+                pass
 
 
 async def encode_pcm_to_mp3_async(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
-    # Pure 320kbps CBR MPEG-1 Layer III starting at frame sync (no Xing/ID3v2) for 100% LinkPlay / WiiM / Sonos / Cast compatibility
+    # Pure 320kbps CBR MPEG-1 Layer III starting at frame sync (identical to /lan-live/{sid}.mp3)
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-probesize", "32", "-analyzeduration", "0",
         "-f", "s16le", "-ar", str(sample_rate), "-ac", "2", "-i", "pipe:0",
         "-c:a", "libmp3lame", "-b:a", "320k", "-reservoir", "0", "-ar", "44100", "-ac", "2",
         "-write_xing", "0", "-id3v2_version", "0",
@@ -152,11 +206,11 @@ def find_mp3_frame_sync(data: bytes) -> int:
 CHIME_PCM = build_chime_pcm_stereo()
 # Extra 0.35s trailing silence so PulseAudio pacat drains completely before EOF
 CHIME_PCM_PACAT = CHIME_PCM + (b"\x00" * (SAMPLE_RATE * 4 * 35 // 100))
-# Standalone /lan-chime.mp3 (~3.0s total: 0.80s wake-up lead-in + 1.05s chime + 1.15s tail)
-# Ensures Wi-Fi speakers (WiiM/Sonos/Cast/DLNA/LinkPlay) fill HTTP buffer & wake amp before chime plays
+# Standalone /lan-chime/{id}.mp3 (~3.6s total: 0.45s wake-up lead-in + 1.05s chime + 2.10s buffer-drain tail)
+# Streamed via ICY chunked MP3 (exact same proven protocol as /lan-live) so all Wi-Fi speakers play reliably
 CHIME_MP3 = encode_pcm_stereo_to_mp3(
-    (b"\x00" * (SAMPLE_RATE * 4 * 8 // 10)) + CHIME_PCM + (b"\x00" * (SAMPLE_RATE * 4 * 115 // 100)),
-    streaming=False,
+    (b"\x00" * (SAMPLE_RATE * 4 * 45 // 100)) + CHIME_PCM + (b"\x00" * (SAMPLE_RATE * 4 * 210 // 100)),
+    streaming=True,
 )
 # Stream-inline chime prepended inside /lan-live/<sid>.mp3 right when the speaker connects (zero Xing/ID3 headers)
 CHIME_STREAM_MP3 = encode_pcm_stereo_to_mp3(
@@ -534,9 +588,23 @@ class LumiLivePaAddon:
             log.warning("Failed to list HA media_player entities: %s", exc)
             return []
 
-    async def ha_play_media(self, entity_ids: List[str], media_url: str, volumes: Dict[str, float]):
-        if not SUPERVISOR_TOKEN or not self.http_session or not entity_ids:
+    async def emit_debug(self, event_name: str, details: Dict[str, Any]):
+        if not self.connected_to_server:
             return
+        try:
+            await self.sio.emit("pa_addon_debug", {
+                "token": self.token,
+                "event": event_name,
+                "version": ADDON_VERSION,
+                **details,
+            })
+        except Exception:
+            pass
+
+    async def ha_play_media(self, entity_ids: List[str], media_url: str, volumes: Dict[str, float]) -> Dict[str, Any]:
+        results: Dict[str, Any] = {}
+        if not SUPERVISOR_TOKEN or not self.http_session or not entity_ids:
+            return results
         headers = {
             "Authorization": f"Bearer {SUPERVISOR_TOKEN}",
             "Content-Type": "application/json",
@@ -568,13 +636,16 @@ class LumiLivePaAddon:
                     timeout=15,
                 ) as resp:
                     txt = (await resp.text())[:200]
+                    results[eid] = resp.status if resp.status < 400 else f"{resp.status}:{txt[:80]}"
                     log.info("Triggered play_media (%s -> %s) -> HTTP %s %s", eid, media_url, resp.status, txt if resp.status >= 400 else "")
             except Exception as exc:
+                results[eid] = f"err:{str(exc)[:80]}"
                 log.warning("play_media note (%s): %s", eid, exc)
 
         vol_tasks = [asyncio.create_task(_set_vol(eid, vol)) for eid, vol in volumes.items()]
         play_tasks = [asyncio.create_task(_play_one(eid)) for eid in entity_ids]
         await asyncio.gather(*(play_tasks + vol_tasks), return_exceptions=True)
+        return results
 
     async def play_test_chime_for_speaker(self, speaker: Dict[str, Any]) -> str:
         stype = speaker.get("type", "audio_sink")
@@ -608,9 +679,12 @@ class LumiLivePaAddon:
             st = await self.get_ha_entity_state(target)
             if st in ("unavailable", "unknown"):
                 raise RuntimeError(f"{target} is currently '{st}' in Lumi Home Center (speaker is offline)")
-            chime_url = f"http://{self.lan_ip}:{self.lan_port}/lan-chime.mp3?t={int(time.time() * 1000)}"
+            # Clean .mp3 path without query string (?t=) so strict Wi-Fi speakers never reject the extension
+            chime_nonce = secrets.token_hex(4)
+            chime_url = f"http://{self.lan_ip}:{self.lan_port}/lan-chime/{chime_nonce}.mp3"
             vols = {target: speaker["volume"]} if isinstance(speaker.get("volume"), (int, float)) else {}
-            await self.ha_play_media([target], chime_url, vols)
+            play_res = await self.ha_play_media([target], chime_url, vols)
+            asyncio.create_task(self.emit_debug("test_chime", {"target": target, "url": chime_url, "playResults": play_res}))
             return f"LAN MP3 chime sent to {speaker['name']} ({target}, state={st})"
         return "Done"
 
@@ -816,6 +890,7 @@ class LumiLivePaAddon:
         target_ids = [str(x) for x in (data.get("targetSpeakerIds") or [])]
         play_chime = bool(data.get("playChime"))
         broadcaster_name = str(data.get("broadcasterName") or "Lumi Live PA")
+        mime_type = str(data.get("mimeType") or "audio/webm").strip()
         raw_b64 = data.get("audioBase64")
         clip_url = str(data.get("clipUrl") or "").strip()
 
@@ -838,10 +913,11 @@ class LumiLivePaAddon:
                 log.warning("Recorded clip %s had empty audio payload", clip_id)
                 return
 
-            voice_pcm = await decode_audio_bytes_to_pcm(raw_audio, SAMPLE_RATE)
+            voice_pcm = await decode_audio_bytes_to_pcm(raw_audio, SAMPLE_RATE, mime_type=mime_type)
+            voice_peak = compute_pcm_peak(voice_pcm)
             voice_dur_sec = max(1.0, len(voice_pcm) / float(SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH))
-            chime_dur_sec = 1.05 if play_chime else 0.0
-            total_dur_sec = voice_dur_sec + chime_dur_sec + 1.2
+            chime_dur_sec = 1.20 if play_chime else 0.0
+            total_dur_sec = voice_dur_sec + chime_dur_sec + 3.2
 
             sink_targets = [s for s in targets if s.get("type") == "audio_sink"]
             ha_targets = [s for s in targets if s.get("type") == "ha_media_player"]
@@ -897,41 +973,62 @@ class LumiLivePaAddon:
                 for spk in sink_targets:
                     tasks.append(asyncio.create_task(_play_sink(spk)))
 
-            # 2. Wi-Fi / LAN media_player speakers (pure 320k CBR MP3, zero Xing/ID3v2, generous wake lead-in & tail)
+            # 2. Wi-Fi / LAN media_player speakers (clean .mp3 URL + paced ICY MP3 stream identical to /lan-live)
             if ha_targets:
-                lead_in = b"\x00" * (SAMPLE_RATE * 4 * 90 // 100)
-                tail_out = b"\x00" * (SAMPLE_RATE * 4 * 120 // 100)
-                full_pcm = lead_in + (CHIME_PCM if play_chime else b"") + voice_pcm + tail_out
+                lead_in = b"\x00" * (SAMPLE_RATE * 4 * 45 // 100)
+                chime_gap = b"\x00" * (SAMPLE_RATE * 4 * 15 // 100) if play_chime else b""
+                # 2.5s trailing silence guarantees hardware HTTP jitter buffers drain 100% of voice before EOF
+                tail_out = b"\x00" * (SAMPLE_RATE * 4 * 250 // 100)
+                full_pcm = lead_in + (CHIME_PCM + chime_gap if play_chime else b"") + voice_pcm + tail_out
                 mp3_bytes = await encode_pcm_to_mp3_async(full_pcm, SAMPLE_RATE)
 
                 self._prune_clips()
                 self.clips[clip_id] = {"data": mp3_bytes, "created": time.time()}
-                lan_clip_url = f"http://{self.lan_ip}:{self.lan_port}/lan-clip/{clip_id}.mp3?t={int(time.time() * 1000)}"
+                # Clean .mp3 path with NO query string (?t=) — clip_id is already random & unique
+                lan_clip_url = f"http://{self.lan_ip}:{self.lan_port}/lan-clip/{clip_id}.mp3"
                 entity_ids = [s["target"] for s in ha_targets if s.get("target")]
                 vols = {s["target"]: s["volume"] for s in ha_targets if s.get("target") and isinstance(s.get("volume"), (int, float))}
-                log.info("Dispatching recorded 320k CBR MP3 clip %s (%.1fs, %d bytes) -> %s", clip_id, voice_dur_sec, len(mp3_bytes), ",".join(entity_ids))
-                tasks.append(asyncio.create_task(self.ha_play_media(entity_ids, lan_clip_url, vols)))
+                log.info(
+                    "Dispatching recorded ICY MP3 clip %s (dur=%.1fs, peak=%d/32767, mp3=%d bytes) -> %s",
+                    clip_id, voice_dur_sec, voice_peak, len(mp3_bytes), ",".join(entity_ids),
+                )
+
+                async def _dispatch_ha():
+                    play_res = await self.ha_play_media(entity_ids, lan_clip_url, vols)
+                    await self.emit_debug("clip_dispatch", {
+                        "clipId": clip_id,
+                        "rawBytes": len(raw_audio),
+                        "mime": mime_type,
+                        "pcmDurSec": round(voice_dur_sec, 2),
+                        "pcmPeak": voice_peak,
+                        "mp3Bytes": len(mp3_bytes),
+                        "url": lan_clip_url,
+                        "playResults": play_res,
+                    })
+
+                tasks.append(asyncio.create_task(_dispatch_ha()))
 
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
-            # Hold playing status briefly for Wi-Fi speakers while clip finishes playing
+            # Hold playing status while Wi-Fi speakers finish playing the paced clip stream
             if ha_targets:
-                await asyncio.sleep(min(45.0, total_dur_sec))
+                await asyncio.sleep(min(60.0, total_dur_sec))
         except Exception as exc:
             log.error("Failed to play recorded clip %s: %s", clip_id, exc)
+            asyncio.create_task(self.emit_debug("clip_error", {"clipId": clip_id, "error": str(exc)[:180]}))
         finally:
-            self.clip_playing_ids.difference_update({s["id"] for s in targets})
             if self.active_clip_info and self.active_clip_info.get("sessionId") == clip_id:
+                self.clip_playing_ids.difference_update({s["id"] for s in targets})
                 self.active_clip_info = None
-            if self.connected_to_server and not (self.active_session and not self.active_session.closed):
-                try:
-                    await self.sio.emit("pa_addon_status", {
-                        "token": self.token,
-                        "speakerStates": {s["id"]: "ready" for s in targets},
-                    })
-                except Exception:
-                    pass
+                if self.connected_to_server and not (self.active_session and not self.active_session.closed):
+                    try:
+                        await self.sio.emit("pa_addon_status", {
+                            "token": self.token,
+                            "speakerStates": {s["id"]: "ready" for s in targets},
+                        })
+                    except Exception:
+                        pass
 
     async def _apply_ice_candidate(self, pc: RTCPeerConnection, cand_data: Dict[str, Any]):
         try:
@@ -960,6 +1057,8 @@ class LumiLivePaAddon:
         app.router.add_post("/api/speakers/{speaker_id}/test", self.handle_test_speaker)
         app.router.add_get("/lan-chime.mp3", self.handle_lan_chime, allow_head=False)
         app.router.add_head("/lan-chime.mp3", self.handle_lan_chime_head)
+        app.router.add_get("/lan-chime/{chime_id}.mp3", self.handle_lan_chime, allow_head=False)
+        app.router.add_head("/lan-chime/{chime_id}.mp3", self.handle_lan_chime_head)
         app.router.add_get("/lan-clip/{clip_id}.mp3", self.handle_lan_clip, allow_head=False)
         app.router.add_head("/lan-clip/{clip_id}.mp3", self.handle_lan_clip_head)
         app.router.add_get("/lan-live/{session_id}.mp3", self.handle_lan_live_mp3, allow_head=False)
@@ -1098,40 +1197,69 @@ class LumiLivePaAddon:
         except Exception as exc:
             return web.json_response({"success": False, "error": str(exc)}, status=400)
 
+    async def _stream_icy_mp3(self, request: web.Request, data: bytes, label: str) -> web.StreamResponse:
+        # Stream recorded MP3 over the EXACT same ICY chunked protocol as /lan-live/{sid}.mp3
+        # (proven working on LinkPlay / Smart Stream 2, Sonos, Cast, Music Assistant, and DLNA speakers).
+        ua = request.headers.get("User-Agent", "")
+        log.info("Speaker connected to LAN MP3 %s (ip=%s, total=%d, ua=%s)", label, request.remote, len(data), ua)
+        resp = web.StreamResponse(
+            status=200,
+            headers={
+                "Content-Type": "audio/mpeg",
+                "Accept-Ranges": "none",
+                "Cache-Control": "no-cache, no-store",
+                "Connection": "keep-alive",
+                "icy-name": "Lumi Live PA",
+                "icy-br": "320",
+            },
+        )
+        await resp.prepare(request)
+        sent = 0
+        completed = False
+        try:
+            # 1. Instant 48KB pre-buffer burst (~1.2s at 320kbps) so Wi-Fi speaker starts playing right away
+            burst = min(len(data), 49152)
+            if burst > 0:
+                await resp.write(data[:burst])
+                sent = burst
+
+            # 2. Pace remaining audio at ~54 KB/s (~1.35x real-time for 320kbps) so streaming speakers
+            # never mistake instant TCP EOF for a dropped radio stream.
+            chunk_size = 4096
+            while sent < len(data):
+                await asyncio.sleep(0.075)
+                nxt = min(len(data), sent + chunk_size)
+                await resp.write(data[sent:nxt])
+                sent = nxt
+
+            await resp.write_eof()
+            completed = True
+        except Exception as exc:
+            log.debug("LAN MP3 %s stream closed early at %d/%d (%s)", label, sent, len(data), exc)
+        finally:
+            log.info("LAN MP3 %s finished (ip=%s, sent=%d/%d, completed=%s)", label, request.remote, sent, len(data), completed)
+            asyncio.create_task(self.emit_debug("lan_fetch", {
+                "label": label,
+                "ip": str(request.remote or ""),
+                "ua": ua[:60],
+                "sent": sent,
+                "total": len(data),
+                "completed": completed,
+            }))
+        return resp
+
     async def handle_lan_chime_head(self, request: web.Request) -> web.Response:
         return web.Response(headers={
             "Content-Type": "audio/mpeg",
-            "Content-Length": str(len(CHIME_MP3)),
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "no-cache",
+            "Accept-Ranges": "none",
+            "Cache-Control": "no-cache, no-store",
+            "icy-name": "Lumi Live PA",
+            "icy-br": "320",
         })
 
-    async def handle_lan_chime(self, request: web.Request) -> web.Response:
-        total = len(CHIME_MP3)
-        rng = request.headers.get("Range")
-        log.info("Speaker fetched /lan-chime.mp3 (ip=%s, range=%s, ua=%s)", request.remote, rng or "full", request.headers.get("User-Agent", ""))
-        base_headers = {
-            "Content-Type": "audio/mpeg",
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "no-cache",
-        }
-        if rng and rng.startswith("bytes="):
-            try:
-                spec = rng.split("=", 1)[1].split(",")[0].strip()
-                start_s, end_s = spec.split("-", 1)
-                start = int(start_s) if start_s else 0
-                end = min(total - 1, int(end_s)) if end_s else total - 1
-                if 0 <= start <= end < total:
-                    part = CHIME_MP3[start : end + 1]
-                    headers = dict(base_headers)
-                    headers["Content-Range"] = f"bytes {start}-{end}/{total}"
-                    headers["Content-Length"] = str(len(part))
-                    return web.Response(status=206, body=part, headers=headers)
-            except Exception:
-                pass
-        headers = dict(base_headers)
-        headers["Content-Length"] = str(total)
-        return web.Response(body=CHIME_MP3, headers=headers)
+    async def handle_lan_chime(self, request: web.Request) -> web.StreamResponse:
+        chime_id = request.match_info.get("chime_id", "default")
+        return await self._stream_icy_mp3(request, CHIME_MP3, f"chime/{chime_id}")
 
     async def handle_lan_clip_head(self, request: web.Request) -> web.Response:
         clip_id = request.match_info["clip_id"]
@@ -1140,42 +1268,18 @@ class LumiLivePaAddon:
             return web.Response(status=404)
         return web.Response(headers={
             "Content-Type": "audio/mpeg",
-            "Content-Length": str(len(rec["data"])),
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "no-cache",
+            "Accept-Ranges": "none",
+            "Cache-Control": "no-cache, no-store",
+            "icy-name": "Lumi Live PA",
+            "icy-br": "320",
         })
 
-    async def handle_lan_clip(self, request: web.Request) -> web.Response:
+    async def handle_lan_clip(self, request: web.Request) -> web.StreamResponse:
         clip_id = request.match_info["clip_id"]
         rec = self.clips.get(clip_id)
         if not rec:
             return web.Response(status=404, text="Recorded clip not found")
-        data = rec["data"]
-        total = len(data)
-        rng = request.headers.get("Range")
-        log.info("Speaker fetched /lan-clip/%s.mp3 (ip=%s, range=%s)", clip_id, request.remote, rng or "full")
-        base_headers = {
-            "Content-Type": "audio/mpeg",
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "no-cache",
-        }
-        if rng and rng.startswith("bytes="):
-            try:
-                spec = rng.split("=", 1)[1].split(",")[0].strip()
-                start_s, end_s = spec.split("-", 1)
-                start = int(start_s) if start_s else 0
-                end = min(total - 1, int(end_s)) if end_s else total - 1
-                if 0 <= start <= end < total:
-                    part = data[start : end + 1]
-                    headers = dict(base_headers)
-                    headers["Content-Range"] = f"bytes {start}-{end}/{total}"
-                    headers["Content-Length"] = str(len(part))
-                    return web.Response(status=206, body=part, headers=headers)
-            except Exception:
-                pass
-        headers = dict(base_headers)
-        headers["Content-Length"] = str(total)
-        return web.Response(body=data, headers=headers)
+        return await self._stream_icy_mp3(request, rec["data"], f"clip/{clip_id}")
 
     async def handle_lan_live_mp3_head(self, request: web.Request) -> web.Response:
         sid = request.match_info["session_id"]
